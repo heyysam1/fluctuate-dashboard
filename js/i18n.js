@@ -11,7 +11,7 @@ window.I18N = {
     forgot: 'পাসওয়ার্ড ভুলে গেছেন?', loginBtn: 'লগইন করুন',
     support: 'সহায়তার জন্য কল করুন', privacy: 'গোপনীয়তা নীতি', terms: 'শর্তাবলী', refund: 'রিফান্ড নীতি',
     demoNote: 'ডেমো মোডে নমুনা ডেটা দিয়ে পুরো অ্যাপটি ঘুরে দেখতে পারবেন।', enterDemo: 'ডেমো মোডে ঢুকুন', demoMode: 'ডেমো মোড', exitDemo: 'ডেমো থেকে বের হন', or: 'অথবা',
-    demoAuthNote: 'লগইন এখন ডেমো — আসল Supabase লগইন এখনো যুক্ত হয়নি।',
+    demoAuthNote: 'ডেমোতে নমুনা তথ্য দেখবেন, আসল হিসাব আলাদা থাকবে।',
     staffNote: 'স্টাফ অ্যাকাউন্ট মালিক তৈরি করে দেন।',
     loginError: 'শপ আইডি ও পাসওয়ার্ড দুটোই দিন',
     home: 'হোম', orders: 'অর্ডার', products: 'পণ্য', menu: 'মেনু', messages: 'মেসেজ', profile: 'প্রোফাইল',
@@ -73,7 +73,7 @@ window.I18N = {
     menuTitle: 'মেনু', customers: 'কাস্টমার', reports: 'রিপোর্ট', automation: 'অটোমেশন',
     courier: 'কুরিয়ার', inbox: 'ইনবক্স', coupons: 'কুপন', staff: 'স্টাফ',
     help: 'সাহায্য', subscription: 'সাবস্ক্রিপশন',
-    taka: '৳', daysAgo: 'দিন আগে', staffNotFound: 'স্টাফ আইডি পাওয়া যায়নি', notEnoughStock: 'পর্যাপ্ত স্টক নেই', salePriceError: 'অফার দাম মূল দামের চেয়ে কম হতে হবে', confirmCancel: 'অর্ডারটি বাতিল করবেন?', confirmDelete: 'পণ্যটি মুছে ফেলবেন?'
+    taka: '৳', daysAgo: 'দিন আগে', staffNotFound: 'স্টাফ আইডি পাওয়া যায়নি', notEnoughStock: 'পর্যাপ্ত স্টক নেই', salePriceError: 'অফার দাম মূল দামের চেয়ে কম হতে হবে', areYouSure: 'আপনি কি নিশ্চিত?', yesConfirm: 'হ্যাঁ, নিশ্চিত', noCancel: 'না, বাতিল', confirmCancel: 'অর্ডারটি বাতিল করবেন?', confirmDelete: 'পণ্যটি মুছে ফেলবেন?'
   },
   en: {
     tagline: 'All your shop orders and sales in one place',
@@ -84,7 +84,7 @@ window.I18N = {
     forgot: 'Forgot password?', loginBtn: 'Login',
     support: 'For support, call', privacy: 'Privacy Policy', terms: 'Terms', refund: 'Refund Policy',
     demoNote: 'In demo mode you can explore the full app with sample data.', enterDemo: 'Enter Demo Mode', demoMode: 'Demo Mode', exitDemo: 'Exit Demo', or: 'or',
-    demoAuthNote: 'Login is demo-only for now — real Supabase auth is not wired yet.',
+    demoAuthNote: 'Demo shows sample data; your real account stays separate.',
     staffNote: 'Staff accounts are created by the owner.',
     loginError: 'Enter both shop ID and password',
     home: 'Home', orders: 'Orders', products: 'Products', menu: 'Menu', messages: 'Messages', profile: 'Profile',
@@ -146,7 +146,7 @@ window.I18N = {
     menuTitle: 'Menu', customers: 'Customers', reports: 'Reports', automation: 'Automation',
     courier: 'Courier', inbox: 'Inbox', coupons: 'Coupons', staff: 'Staff',
     help: 'Help', subscription: 'Subscription',
-    taka: '৳', daysAgo: 'days ago', staffNotFound: 'Staff ID not found', notEnoughStock: 'Not enough stock', salePriceError: 'Sale price must be less than price', confirmCancel: 'Cancel this order?', confirmDelete: 'Delete this product?'
+    taka: '৳', daysAgo: 'days ago', staffNotFound: 'Staff ID not found', notEnoughStock: 'Not enough stock', salePriceError: 'Sale price must be less than price', areYouSure: 'Are you sure?', yesConfirm: 'Yes, confirm', noCancel: 'No, cancel', confirmCancel: 'Cancel this order?', confirmDelete: 'Delete this product?'
   }
 };
 

@@ -24,7 +24,7 @@
 //     Authorization header, and responses marked no-store/private or
 //     setting cookies — live/private data always comes from network.
 
-const CACHE_VERSION = "v5";
+const CACHE_VERSION = "v8";
 const SHELL_CACHE = `fluctuate-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `fluctuate-runtime-${CACHE_VERSION}`;
 
@@ -35,7 +35,10 @@ const RUNTIME_CACHE = `fluctuate-runtime-${CACHE_VERSION}`;
 // best-effort.
 const CRITICAL_SHELL = [
   "./index.html",
-  "./styles.css",
+  "./css/tailwind.css",
+  "./css/app.css",
+  "./js/screens.js",
+  "./js/en-dict.js",
   "./js/app.js",
   "./js/data.js",
   "./js/i18n.js",
@@ -52,6 +55,7 @@ const OPTIONAL_SHELL = [
   "./assets/fonts/hind-siliguri-500.ttf",
   "./assets/fonts/hind-siliguri-600.ttf",
   "./assets/fonts/hind-siliguri-700.ttf",
+  "./assets/fonts/material-symbols.woff2",
 ];
 
 self.addEventListener("install", (event) => {
