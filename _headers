@@ -1,0 +1,25 @@
+# Cloudflare Pages security headers for Fluctuate Dashboard.
+# CSP notes:
+# - script-src 'self' only: no inline scripts (SW registration lives in
+#   js/pwa-register.js), no eval/new Function in the app.
+# - style-src needs 'unsafe-inline': js/app.js renders ~100 inline
+#   style="..." attributes via innerHTML. Removing it breaks layout.
+# - connect-src allows Supabase REST/Auth (https) + Realtime (wss).
+#   Narrow *.supabase.co to the real project host once it exists.
+# - img-src data:/blob: for future product-image previews; no remote hosts.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+
+# Service worker must never be served stale, or updates get stuck.
+/sw.js
+  Cache-Control: no-cache
+
+/manifest.webmanifest
+  Content-Type: application/manifest+json
+  Cache-Control: no-cache
