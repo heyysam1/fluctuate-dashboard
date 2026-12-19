@@ -9,7 +9,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const clone = o => JSON.parse(JSON.stringify(o));
-const numOf = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const numOf = v => { const n = Number(typeof v === 'string' ? enDigits(v) : v);
+  return Number.isFinite(n) ? n : 0; };
 const money = n => '৳' + (typeof S!=='undefined' && S.lang==='bn' ? bnDigits(numOf(n).toLocaleString('en-IN')) : numOf(n).toLocaleString('en-IN'));
 const bnDigits = s => String(s).replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[d]);
 const enDigits = s => String(s).replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d));
@@ -34,21 +35,129 @@ function load() {
       for (const key of Object.keys(c3src)) if (d.c3[key] === undefined) d.c3[key] = clone(c3src[key]);
     }
     if (v.session && !['owner','admin','staff'].includes(v.session.type)) v.session = null;
+    if (v.session && v.session.type === 'staff' &&
+        !['manager','handler','viewer'].includes(v.session.role)) v.session = null;
+    for (const k of ['demo','live']) {
+      if (!Array.isArray(v.dbs[k].savedViews)) v.dbs[k].savedViews = [];
+    }
+    for (const k of ['demo','live']) ensureCounters(v.dbs[k]);
     return v;
   } catch (e) { return null; }
 }
 let S = load() || freshState();
-for (const k of ['demo','live']) S.dbs[k].notifications =
-  S.dbs[k].notifications.filter(n => !String(n.id).startsWith('rt'));
+/* Persisted-state canonicalisation (demo seed): an old browser may hold
+   wrong seed photos (watch=shoe, saree=wallet), stale relative times,
+   truncated report series or non-canonical statuses. Seed products
+   p1-p8 always get their canonical photo/name regardless of what was
+   persisted (user-added products are untouched); seeded orders get a
+   real createdAt anchored before any in-app order so recent sorting is
+   by time, never by ID/array order. */
+const CANON_IMG={p1:'assets/img/stitch/32bf5973513e.jpg',p2:'assets/img/products/minimal-watch.jpg',p3:'assets/img/products/jamdani-saree.jpg',p4:'assets/img/products/leather-wallet.jpg',p5:'assets/img/products/runner-sneakers.jpg',p6:'assets/img/products/silk-hijab.jpg',p7:'assets/img/products/wireless-earbuds.jpg',p8:'assets/img/stitch/56bc1261f316.jpg'};
+const canonImg = pid => CANON_IMG[pid] || null;
+(function canonicalisePersisted(){
+  const demo=S.dbs.demo;
+  const seedById={}; (window.DEMO.products||[]).forEach(pr=>seedById[pr.id]=pr);
+  (demo.products||[]).forEach(pr=>{ const seed=seedById[pr.id]; if(!seed) return;
+    pr.img=seed.img; pr.name=seed.name; pr.desc=seed.desc;
+    if(Array.isArray(pr.gallery)) pr.gallery=pr.gallery.filter(g=>g===seed.img);
+  });
+  const seedOrderById={}; (window.DEMO.orders||[]).forEach(o=>seedOrderById[o.id]=o);
+  const statusMap={pending:'pending',confirmed:'confirmed',shipped:'shipped',delivered:'delivered',cancelled:'cancelled',canceled:'cancelled',processing:'confirmed',completed:'delivered'};
+  for(const k of ['demo','live']){
+    const d=S.dbs[k];
+    const created=(d.orders||[]).map(o=>numOf(o.createdAt)).filter(Boolean);
+    const base=created.length?Math.min(Date.now(),Math.min(...created)):Date.now();
+    (d.orders||[]).forEach(o=>{
+      o.status=statusMap[String(o.status||'').trim().toLowerCase()]||o.status;
+      const seedOrder=k==='demo'?seedOrderById[o.id]:null;
+      if(seedOrder){ /* seed IDs descend as age rises; re-anchor persisted
+         demo rows so an old browser cannot keep inconsistent times. */
+        o.minsAgo=seedOrder.minsAgo;
+        o.createdAt=Date.now()-numOf(seedOrder.minsAgo)*60000;
+      } else if(!o.createdAt && o.minsAgo!==undefined)
+        o.createdAt=base-numOf(o.minsAgo)*60000;
+      (o.items||[]).forEach(it=>{ const seed=seedById[it.pid];
+        if(k==='demo'&&seed) it.name=seed.name; });
+    });
+    if(d.c3){
+      const fixSeries=(arr,len,seedArr)=>{
+        const src=Array.isArray(arr)?arr.map(numOf):[];
+        if(src.length===len) return src;
+        /* truncated/extended persisted series cannot be date-aligned:
+           demo restores canonical history (today re-syncs on render),
+           live pads unknown history with zeros at the front. */
+        if(k==='demo') return (seedArr||[]).map(numOf).slice(-len);
+        const out=src.slice(-len);
+        while(out.length<len) out.unshift(0);
+        return out;
+      };
+      if(k==='demo'&&Array.isArray(d.c3.autoLog)){
+        const seedLog={}; (window.DEMO.c3.autoLog||[]).forEach(x=>seedLog[x.id]=x);
+        d.c3.autoLog.forEach(x=>{ if(seedLog[x.id]) x.minsAgo=seedLog[x.id].minsAgo; });
+      }
+      d.c3.sales7=fixSeries(d.c3.sales7,7,window.DEMO.c3.sales7);
+      d.c3.sales30=fixSeries(d.c3.sales30,30,window.DEMO.c3.sales30);
+    }
+  }
+})();
+for (const k of ['demo','live']) { ensureCounters(S.dbs[k]);
+  S.dbs[k].notifications =
+    S.dbs[k].notifications.filter(n => !String(n.id).startsWith('rt')); }
 if (S.mode === 'live' && S.session && S.session.type !== 'staff' &&
     !sessionStorage.getItem('fluctuate-access-token')) S.session = null;
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {} };
 const db = () => S.dbs[S.mode];
-Object.assign(window.I18N.bn,{darkMode:'ডার্ক মোড চালু',lightMode:'লাইট মোড চালু',allRead:'সব পঠিত হয়েছে',deleted:'মুছে ফেলা হয়েছে',refreshed:'রিফ্রেশ হয়েছে',on:'চালু হয়েছে',off:'বন্ধ হয়েছে',logoutConfirm:'লগআউট করবেন?',sendSmsConfirm:'ক্রেতাকে SMS পাঠাবেন?',saveConfirm:'পরিবর্তন সেভ করবেন?',addNew:'নতুন যোগ করুন',stockOut:'স্টক শেষ',noNotifications:'কোনো নোটিফিকেশন নেই',fillRequired:'নাম, ফোন, ঠিকানা ও পণ্য দিন',validPhone:'সঠিক মোবাইল নম্বর দিন',confirmManualOrder:'এই অর্ডারটি তৈরি করবেন?',saveStock:'স্টক সেভ করুন',stockSaved:'স্টক সেভ হয়েছে',noStockChange:'কোনো স্টক বদলানো হয়নি',imageAdded:'ছবি যোগ হয়েছে'});
-Object.assign(window.I18N.en,{darkMode:'Dark mode on',lightMode:'Light mode on',allRead:'All marked read',deleted:'Deleted',refreshed:'Refreshed',on:'Turned on',off:'Turned off',logoutConfirm:'Log out?',sendSmsConfirm:'Send SMS to the customer?',saveConfirm:'Save changes?',addNew:'Add new',stockOut:'Out of stock',noNotifications:'No notifications',fillRequired:'Enter name, phone, address and product',validPhone:'Enter a valid mobile number',confirmManualOrder:'Create this order?',saveStock:'Save stock',stockSaved:'Stock saved',noStockChange:'No stock was changed',imageAdded:'Image added'});
+/* Persistent ID counters: seeded from the highest existing numeric ID so
+   deletions can never cause reuse (list-length IDs skipped/reused). */
+function maxNum(list, re) {
+  return (list || []).reduce((m, x) => {
+    const mm = String(x && x.id || '').match(re);
+    return mm ? Math.max(m, Number(mm[1])) : m;
+  }, 0);
+}
+function ensureCounters(d) {
+  if (!d) return d;
+  d.counters = d.counters || {};
+  const c = d.counters;
+  const clampCounter = (cur, max) =>
+    numOf(cur) > max + 1 ? max : Math.max(numOf(cur), max);
+  c.order = clampCounter(c.order, maxNum(d.orders, /^FD-(\d+)$/));
+  c.staff = clampCounter(c.staff, maxNum(d.staff, /^STF-(\d+)$/));
+  c.sku = clampCounter(c.sku, (d.products || []).reduce((m, pr) => {
+      const mm = String(pr.sku || '').match(/^SKU-(\d+)$/);
+      return mm ? Math.max(m, Number(mm[1])) : m;
+    }, 0));
+  /* Stable SKU per product: assigned once, persisted, never positional. */
+  (d.products || []).forEach(pr => { if (!pr.sku) pr.sku = 'SKU-' + String(++c.sku).padStart(3, '0'); });
+  c.shop = numOf(c.shop);
+  if (d.c3 && d.c3.admin) c.shop = clampCounter(c.shop,
+    maxNum(d.c3.admin.clients, /^SHOP-(\d+)$/));
+  return d;
+}
+const nextOrderId = () => 'FD-' + (++ensureCounters(db()).counters.order);
+const nextStaffId = () => 'STF-' + String(++ensureCounters(db()).counters.staff).padStart(2, '0');
+const nextSku = () => 'SKU-' + String(++ensureCounters(db()).counters.sku).padStart(3, '0');
+const nextShopId = () => 'SHOP-' + (++ensureCounters(db()).counters.shop);
+/* Real elapsed time for orders created in-app; seeded rows keep minsAgo. */
+const orderMins = o => o && o.createdAt
+  ? Math.max(0, Math.round((Date.now() - o.createdAt) / 60000)) : numOf(o && o.minsAgo);
+/* Free cap is per month: count only this month's orders (seeded rows
+   carry minsAgo, in-app rows carry createdAt). */
+function ordersThisMonth() {
+  const now = new Date();
+  return db().orders.filter(o => o.createdAt
+    ? new Date(o.createdAt).getMonth() === now.getMonth() &&
+      new Date(o.createdAt).getFullYear() === now.getFullYear()
+    : orderMins(o) < 43200).length;
+}
+Object.assign(window.I18N.bn,{imageAdded:'ছবি যোগ হয়েছে'});
+Object.assign(window.I18N.en,{imageAdded:'Image added'});
 const t = (k, fb) => (window.I18N[S.lang] && window.I18N[S.lang][k]) || window.I18N.bn[k] || fb || k;
 const role = () => !S.session ? null : S.session.type === 'admin' ? 'admin'
-  : S.session.type === 'staff' ? S.session.role : 'owner';
+  : S.session.type === 'staff'
+    ? (['manager','handler','viewer'].includes(S.session.role)
+        ? S.session.role : 'viewer')
+  : S.session.type === 'owner' ? 'owner' : 'viewer';
 const isOwner = () => !!(S.session && S.session.type === 'owner');
 const canManageProducts = () => ['owner','manager'].includes(role());
 const prodById = id => db().products.find(p => p.id === id);
@@ -57,6 +166,155 @@ const effPrice = p => { const sp = Number(p.salePrice);
 function orderTotal(o) {
   const sub = o.items.reduce((s, it) => s + numOf(it.price) * numOf(it.qty), 0);
   return { sub, total: sub + numOf(o.delivery) };
+}
+/* ---- order side-effects: shipments, customer totals, report series ----
+   One place applies/reverses them so detail, bulk and undo stay in sync.
+   Counted-for-sales statuses: confirmed/shipped/delivered. Customer
+   spent + today's report buckets move only when an order crosses into
+   or out of that set; customer order count moves at creation. */
+const COUNTED = ['confirmed','shipped','delivered'];
+const ORDER_FLOW = { confirmed:['pending'], shipped:['confirmed'],
+                     delivered:['shipped'], cancelled:['pending','confirmed'] };
+function findCustomer(o) {
+  const list = (db().c3 && db().c3.customers) || [];
+  const digits = v => String(v || '').replace(/[^0-9]/g, '');
+  return list.find(cu => digits(cu.phone) && digits(cu.phone) === digits(o.phone))
+      || list.find(cu => cu.name === o.customer) || null;
+}
+function ensureCustomer(o) {
+  if (!db().c3) return null;
+  db().c3.customers = db().c3.customers || [];
+  let cu = findCustomer(o);
+  if (!cu) {
+    cu = { id:'c' + Date.now(), name:o.customer, phone:o.phone,
+           district:o.district || '', orders:0, spent:0, lastDays:0, note:'' };
+    db().c3.customers.unshift(cu);
+  }
+  return cu;
+}
+function bumpSales(o, dir) {
+  const amt = orderTotal(o).total * dir;
+  const c = db().c3; if (!c) return;
+  if (Array.isArray(c.sales7) && c.sales7.length)
+    c.sales7[c.sales7.length - 1] = Math.max(0, numOf(c.sales7[c.sales7.length - 1]) + amt);
+  if (Array.isArray(c.sales30) && c.sales30.length)
+    c.sales30[c.sales30.length - 1] = Math.max(0, numOf(c.sales30[c.sales30.length - 1]) + amt);
+  const cu = findCustomer(o);
+  if (cu) { cu.spent = Math.max(0, numOf(cu.spent) + amt); cu.lastDays = 0; }
+}
+function syncShipment(o) {
+  const c = db().c3; if (!c) return;
+  c.shipments = c.shipments || [];
+  const idx = c.shipments.findIndex(sh => sh.orderId === o.id);
+  if (o.status === 'cancelled' || o.status === 'pending' || o.status === 'confirmed') {
+    /* confirmed-but-not-shipped has no parcel yet; cancel removes it.
+       A seeded in-transit row for a confirmed order is stale: drop it. */
+    if (idx >= 0) c.shipments.splice(idx, 1);
+    return;
+  }
+  const stage = o.status === 'delivered' ? 3 : 1;
+  if (idx >= 0) {
+    const sh = c.shipments[idx];
+    sh.stage = o.status === 'delivered' ? 3
+      : Math.min(2, Math.max(1, numOf(sh.stage)));
+    sh.cod = orderTotal(o).total;
+    sh.customer = o.customer; sh.district = o.district || sh.district || '';
+    return;
+  }
+  const courier = (c.couriers || []).find(cu => cu.on) || (c.couriers || [])[0];
+  const cname = courier ? courier.name : 'Steadfast';
+  c.shipments.unshift({ id:'s' + Date.now() + o.id, orderId:o.id, auto:true,
+    courier:cname,
+    tracking:(cname.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'FD')
+      + String(o.id).replace(/[^0-9]/g, ''),
+    customer:o.customer, district:o.district || '', stage,
+    cod:orderTotal(o).total });
+}
+/* Shipments must mirror order status exactly: a parcel exists only for
+   shipped/delivered orders, stage/COD/customer follow the order. Seeded
+   or persisted rows that contradict the order are dropped/repaired. */
+function reconcileShipments() {
+  const c = db().c3; if (!c) return;
+  c.shipments = (c.shipments || []).filter(sh => {
+    const o = db().orders.find(x => x.id === sh.orderId);
+    return o && ['shipped','delivered'].includes(o.status);
+  });
+  db().orders.forEach(o => syncShipment(o));
+}
+/* Stock notifications must never contradict actual stock: update the
+   existing low-stock note in place, remove it when stock recovers,
+   create it when a product hits low/zero stock. */
+function syncStockNotification(pr, oldName) {
+  if (!pr) return;
+  const list = db().notifications;
+  /* id-keyed: rename must not orphan the note. Legacy notes without
+     productId are adopted by title (current or pre-rename name) once. */
+  const idx = list.findIndex(n => n.type === 'stock' &&
+    (n.productId === pr.id ||
+     (!n.productId && (n.title === pr.name || (oldName && n.title === oldName)))));
+  const body = numOf(pr.stock) <= 0 ? 'স্টক শেষ হয়ে গেছে'
+    : 'স্টক মাত্র ' + bnDigits(numOf(pr.stock)) + 'টি বাকি';
+  if (numOf(pr.stock) > 5) { if (idx >= 0) list.splice(idx, 1); }
+  else if (idx >= 0) {
+    const n = list[idx];
+    n.productId = pr.id;
+    if (n.body !== body || n.title !== pr.name) {
+      n.title = pr.name; n.body = body; n.minsAgo = 0; n.read = false;
+    }
+  } else list.unshift({ id:'stock-' + pr.id, type:'stock', productId:pr.id,
+                         title:pr.name, body, minsAgo:0, read:false, orderId:null });
+  const log = (db().c3 && db().c3.autoLog) || [];
+  log.forEach(en => { if (en.ruleKey === 'lowStock' &&
+      (en.productId === pr.id || String(en.target).startsWith(pr.name) ||
+       (oldName && String(en.target).startsWith(oldName)))) {
+    en.productId = pr.id;
+    en.target = pr.name + ' • স্টক ' + bnDigits(numOf(pr.stock));
+  } });
+}
+/* Today's counted sales, one source for Home hero + Reports last bar.
+   Manual/confirmed orders move both together; no absolute drift. */
+function todaySales() {
+  return scopedOrders().filter(o => COUNTED.includes(o.status) && orderMins(o) < 1440)
+    .reduce((sum, o) => sum + orderTotal(o).total, 0);
+}
+function syncTodaySales() {
+  const c = db().c3; if (!c) return todaySales();
+  const total = todaySales();
+  if (Array.isArray(c.sales7) && c.sales7.length) c.sales7[c.sales7.length - 1] = total;
+  if (Array.isArray(c.sales30) && c.sales30.length) c.sales30[c.sales30.length - 1] = total;
+  return total;
+}
+/* Apply a status transition with all side-effects. Returns prev status. */
+function setOrderStatus(o, next) {
+  const prev = o.status;
+  if (prev === next) return prev;
+  if (next === 'cancelled' && o.stockTaken) {
+    o.items.forEach(it => { const pr = prodById(it.pid);
+      if (pr) { pr.stock += numOf(it.qty); syncStockNotification(pr); } });
+    o.stockTaken = false;
+  }
+  if (!COUNTED.includes(prev) && COUNTED.includes(next)) bumpSales(o, 1);
+  if (COUNTED.includes(prev) && !COUNTED.includes(next)) bumpSales(o, -1);
+  o.status = next;
+  syncShipment(o);
+  return prev;
+}
+/* Double-submit guard for every create/submit action: the first click
+   wins, repeats while it is in flight (incl. confirm windows) are
+   ignored and the button is disabled + aria-busy until it settles. */
+const inFlight = new Set();
+async function guarded(key, el, fn) {
+  if (inFlight.has(key)) return;
+  inFlight.add(key);
+  const btn = el && el.closest ? el.closest('button,a,[role="button"]') : null;
+  if (btn) { btn.setAttribute('aria-busy', 'true');
+    if ('disabled' in btn) btn.disabled = true; }
+  try { return await fn(); }
+  finally {
+    inFlight.delete(key);
+    if (btn && btn.isConnected) { btn.removeAttribute('aria-busy');
+      if ('disabled' in btn) btn.disabled = false; }
+  }
 }
 function ago(mins) {
   mins = numOf(mins);
@@ -72,6 +330,10 @@ function ago(mins) {
   return bnDigits(Math.round(mins / 1440)) + ' দিন আগে';
 }
 const unread = () => db().notifications.filter(n => !n.read).length;
+const normalizeBdPhone = v => { let d = enDigits(String(v ?? '')).replace(/[^0-9]/g,'');
+  if (d.startsWith('00880')) d = '0' + d.slice(5);
+  else if (d.startsWith('880')) d = '0' + d.slice(3);
+  return /^01[3-9][0-9]{8}$/.test(d) ? d : null; };
 const maskPhone = v => role() === 'viewer'
   ? String(v ?? '').replace(/\+?[0-9][0-9\- ]{6,}[0-9]/g, '01•••-••••••') : String(v ?? '');
 
@@ -101,7 +363,8 @@ let navDir = 'fwd', firstRender = true;
 let ui = { loginTab:'owner', orderTab:'pending', orderQuery:'', productQuery:'',
            notifFilter:'all', arcOpen:false, planCycle:'monthly', reportRange:'weekly',
            payPlan:null, payMethod:'bKash', inboxFilter:'all', inboxQuery:'',
-           customerQuery:'', staffQuery:'', adminQuery:'', visitorRange:'day' };
+           customerQuery:'', staffQuery:'', adminQuery:'', visitorRange:'day',
+           orderView:null, bulkMode:false, selectedOrders:{}, desktopOrderQuery:'' };
 
 function parseHash() {
   const m = location.hash.match(/^#\/([a-z0-9-]+)(?:\/(.+))?$/i);
@@ -130,7 +393,9 @@ function routeAllowed(name) {
   }
   return true;
 }
+const notFoundMsg = () => L('এই পেজটি পাওয়া যায়নি', 'Page not found');
 function go(name, param) {
+  if (!ROUTE_SCREEN[name]) { location.hash = '#/' + name; return; }
   if (!routeAllowed(name)) {
     toast(S.session ? (t('noPermission', 'অনুমতি নেই')) : t('loginBtn'));
     if (!S.session) location.hash = '#/login';
@@ -143,15 +408,25 @@ function go(name, param) {
 }
 window.addEventListener('hashchange', () => {
   const r = parseHash();
-  if (!r) return;
+  if (!r) {
+    if (location.hash.startsWith('#/') && location.hash.length > 2) {
+      route = { name:'not-found', param: location.hash.slice(2) };
+      render(false); window.scrollTo(0, 0);
+    }
+    return;
+  }
   navDir = (DEPTH[r.name] ?? 2) < (DEPTH[route.name] ?? 2) ? 'back' : 'fwd';
   route = r; ui.arcOpen = false;
   if (activeConfirmCancel) activeConfirmCancel();
   const staleToast = $('.fd-toast'); if (staleToast && staleToast.dataset.kind === 'error') staleToast.remove();
   ui.productImage = null;
-  if (!routeAllowed(route.name)) {
+  if (!ROUTE_SCREEN[route.name]) {
+    route = { name:'not-found', param: route.name };
+  } else if (!routeAllowed(route.name)) {
     route = { name: S.session ? 'home' : 'login', param: null };
     history.replaceState(null, '', '#/' + route.name);
+    setTimeout(() => toast(S.session ? t('noPermission', 'অনুমতি নেই')
+      : t('loginBtn'), 'error'), 60);
   }
   render(false); window.scrollTo(0, 0);
 });
@@ -159,15 +434,66 @@ window.addEventListener('hashchange', () => {
 /* ---------- toast + confirmation window ---------- */
 const buzz = ms => { try { if (navigator.vibrate && navigator.userActivation && navigator.userActivation.hasBeenActive) navigator.vibrate(ms || 8); } catch (e) {} };
 let lastToast = { msg:'', at:0 };
+/* toast(msg, kind) or toast(msg, { actionLabel, onAction, duration }) —
+   action toasts (undo) stay longer and are tappable. */
 function toast(msg, kind) {
-  if (msg === lastToast.msg && Date.now() - lastToast.at < 3500) return;
+  const opts = kind && typeof kind === 'object' ? kind : null;
+  if (!opts && msg === lastToast.msg && Date.now() - lastToast.at < 3500) return;
   lastToast = { msg, at:Date.now() };
   const old = $('.fd-toast'); if (old) old.remove();
   const el = document.createElement('div');
-  el.className = 'fd-toast'; el.dataset.kind = kind || 'ok';
-  el.innerHTML = '<span class="material-symbols-outlined">' + (kind==='error'?'info':'check_circle') + '</span><span>' + esc(msg) + '</span>';
+  el.className = 'fd-toast' + (opts ? ' has-action' : '');
+  el.dataset.kind = opts ? 'ok' : (kind || 'ok');
+  el.setAttribute('role','status'); el.setAttribute('aria-live','polite');
+  el.innerHTML = '<span class="material-symbols-outlined">' +
+    (!opts && kind==='error' ? 'info' : 'check_circle') + '</span><span>' + esc(msg) + '</span>' +
+    (opts ? '<button type="button" class="fd-toast-action">' + esc(opts.actionLabel) + '</button>' : '');
   document.body.appendChild(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 220); }, 1900);
+  let gone = false;
+  const dismiss = () => { if (gone) return; gone = true;
+    el.classList.add('out'); setTimeout(() => el.remove(), 220); };
+  if (opts) $('.fd-toast-action', el).onclick = () => { dismiss(); opts.onAction(); };
+  setTimeout(dismiss, opts ? (opts.duration || 5200) : 1900);
+}
+/* Inline field error: highlight + message + aria, cleared on input. */
+function fieldError(el, msg) {
+  if (!el) return;
+  el.classList.add('fd-field-error');
+  el.setAttribute('aria-invalid', 'true');
+  let hint = el.parentElement && el.parentElement.querySelector(
+    '.fd-inline-error[data-for="' + el.id + '"]');
+  if (!hint) {
+    hint = document.createElement('p');
+    hint.className = 'fd-inline-error'; hint.dataset.for = el.id;
+    hint.id = el.id + '-error';
+    el.insertAdjacentElement('afterend', hint);
+  }
+  hint.textContent = msg;
+  el.setAttribute('aria-describedby', hint.id);
+  if (!el.dataset.errBound) { el.dataset.errBound = '1';
+    el.addEventListener('input', () => clearFieldError(el)); }
+}
+function clearFieldError(el) {
+  if (!el) return;
+  el.classList.remove('fd-field-error', 'fd-field-warn');
+  el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby');
+  const hint = el.parentElement && el.parentElement.querySelector(
+    '.fd-inline-error[data-for="' + el.id + '"], .fd-inline-warn[data-for="' + el.id + '"]');
+  if (hint) hint.remove();
+}
+function fieldWarn(el, msg) {
+  if (!el) return;
+  el.classList.add('fd-field-warn');
+  let hint = el.parentElement && el.parentElement.querySelector(
+    '.fd-inline-warn[data-for="' + el.id + '"]');
+  if (!hint) {
+    hint = document.createElement('p');
+    hint.className = 'fd-inline-warn'; hint.dataset.for = el.id;
+    el.insertAdjacentElement('afterend', hint);
+  }
+  hint.textContent = msg;
+  if (!el.dataset.errBound) { el.dataset.errBound = '1';
+    el.addEventListener('input', () => clearFieldError(el)); }
 }
 let activeConfirmCancel = null;
 function askConfirm(msg, danger) {
@@ -180,13 +506,19 @@ function askConfirm(msg, danger) {
       '<div class="fd-confirm-row"><button class="fd-btn-ghost fd-no">' + esc(t('noCancel', 'না, বাতিল')) +
       '</button><button class="' + (danger ? 'fd-btn-danger' : 'fd-btn-yellow') + ' fd-yes">' +
       esc(t('yesConfirm', 'হ্যাঁ, নিশ্চিত')) + '</button></div></div>';
+    const prevFocus = document.activeElement;
     document.body.appendChild(o);
     let settled = false;
     const done = v => { if (settled) return; settled = true; if (v) buzz([12,40,18]);
       activeConfirmCancel = null;
       document.removeEventListener('keydown', onKey);
-      o.classList.add('closing'); setTimeout(() => o.remove(), 170); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') done(false); if (e.key === 'Enter') done(true); };
+      o.classList.add('closing'); setTimeout(() => { o.remove();
+        if (prevFocus && prevFocus.focus) prevFocus.focus(); }, 170); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') done(false);
+      if (e.key === 'Tab') { const btns = $$('button', o);
+        const i = btns.indexOf(document.activeElement);
+        e.preventDefault();
+        btns[(i + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus(); } };
     activeConfirmCancel = () => done(false);
     document.addEventListener('keydown', onKey);
     $('.fd-yes', o).onclick = () => done(true);
@@ -211,30 +543,47 @@ const EN_EXTRA = {
   'এই সপ্তাহের মোট বিক্রি':'Total sales this week','এই মাসের মোট বিক্রি':'Total sales this month',
   'দৈনিক বিক্রির হিসাব':'Daily sales','সেরা বিক্রিত পণ্য':'Top selling products',
   'গত সপ্তাহের চেয়ে':'vs last week','গত মাসের চেয়ে':'vs last month','বেশি':'more',
-  'ডেলিভার্ড':'Delivered','চলমান':'In progress','বাতিল':'Cancelled','টি বিক্রি':' sold',
-  'শনি':'Sat','রবি':'Sun','সোম':'Mon','মঙ্গল':'Tue','বুধ':'Wed','বৃহ':'Thu','শুক্র':'Fri',
+  'গত ৭ দিন':'Last 7 days','গত ৩০ দিন':'Last 30 days','গত':'Last','সব':'All',
+  'সাইডবার নেভিগেশন':'Sidebar navigation','মূল পরিসংখ্যান':'Key statistics',
+  'প্রধান নেভিগেশন':'Main navigation','অ্যাডমিন নেভিগেশন':'Admin navigation',
+  'স্টাফ নেভিগেশন':'Staff navigation','স্টাফ প্রোফাইল':'Staff profile',
+  'প্রোফাইল ও সেটিংস':'Profile and settings','ফিরে যান':'Go back',
+  'নতুন যোগ করুন':'Add new','অপঠিত':'unread','স্টক কমান':'Decrease stock',
+  'স্টক বাড়ান':'Increase stock','স্টক বাড়ান':'Increase stock',
+  'পাবলিশ স্ট্যাটাস':'Publish status','পাঠান':'Send','অর্ডারের অবস্থা':'Order status',
+  'আজকের সারসংক্ষেপ':'Today summary','কল করুন':'Call','ছবি সরান':'Remove image',
+  'ডিফল্ট ভাষা নির্বাচন':'Default language','AI চ্যাট প্রশ্ন':'AI chat question',
+  'নোটিফিকেশন':'Notifications','চালু হয়েছে':'Shipped',
+  'সেটিংসে ফিরুন':'Back to Settings','যেমন':'e.g.','প্রিমিয়াম':'Premium',
+  'ঈদ':'Eid','সামার':'Summer','কমা দিয়ে':'comma separated','কমা দিয়ে':'comma separated',
+  'অর্ডার করার পর ক্রেতাকে দেখানোর নোট':'Note to show the customer after ordering',
+  'কার্টে দেখানোর পণ্য':'Products to show in cart','সংশ্লিষ্ট পণ্য খুঁজুন':'Search related products',
+  'নতুন ক্যাটাগরির নাম':'New category name','কাপড়':'Fabric','ব্যবহারবিধি':'usage',
+  'বিস্তারিত তথ্য':'details','দৈর্ঘ্য':'Length','প্রস্থ':'Width','উচ্চতা':'Height',
+  'চলমান':'In progress','বাতিল':'Cancelled','টি বিক্রি':' sold',
+  'শনি':'Sat','রবি':'Sun','সোম':'Mon','মঙ্গল':'Tue','বুধ':'Wed','শুক্র':'Fri',
   'সেটিংস':'Settings','ভাষা':'Language','ডার্ক মোড':'Dark mode',
   'রাতের ব্যবহারের জন্য কালো থিম':'Black theme for night use',
   'নোটিফিকেশন সেটিংস':'Notification settings',
   'হোয়াটসঅ্যাপ, SMS, অ্যাপ পুশ ও শান্ত সময়':'WhatsApp, SMS, app push and quiet hours',
   'আইনি তথ্য':'Legal','গোপনীয়তা নীতি':'Privacy Policy','শর্তাবলী':'Terms',
   'রিফান্ড নীতি':'Refund Policy','সাধারণ জিজ্ঞাসা':'Common questions',
-  'লগআউট করুন':'Log out','সক্রিয়':'Active','সব ফিচার এক জায়গায়':'All features in one place',
+  'লগআউট করুন':'Log out','সক্রিয়':'Active',
   'ইউনিফাইড ইনবক্স':'Unified Inbox','WhatsApp ও Messenger চ্যাট':'WhatsApp and Messenger chats',
   'ভিজিটর অ্যানালিটিক্স':'Visitor Analytics','লাইভ ট্রাফিক, সোর্স ও ডিভাইস':'Live traffic, sources and devices',
-  'সাইট হেলথ ও হোস্টিং':'Site Health & Hosting','অনলাইন':'Online','আপটাইম':'Uptime','ব্যাকআপ':'Backup',
-  'প্রোফাইল ও অ্যাকাউন্ট':'Profile & Account','এডিট':'Edit','দোকানের তথ্য':'Shop information',
+  'সাইট হেলথ ও হোস্টিং':'Site Health & Hosting','অনলাইন':'Online','আপটাইম':'Uptime',
+  'প্রোফাইল ও অ্যাকাউন্ট':'Profile & Account','দোকানের তথ্য':'Shop information',
   'ফোন নম্বর':'Phone number','দোকানের ঠিকানা':'Shop address','প্ল্যানের মেয়াদ':'Plan validity',
-  'দিন বাকি':'days left','সাপোর্টে যোগাযোগ':'Contact support','প্ল্যান':'Plan',
+  'প্ল্যান':'Plan',
   'ক্রেতা তালিকা':'Customer List','মোট':'Total','জন ক্রেতা':'customers',
   'ওয়েবসাইট ইউজার':'Website users','জন রেজিস্টার্ড':'registered','আজ নতুন':'New today',
   'নিয়মিত':'Regular','মোট খরচ':'total spent','টি অর্ডার':' orders',
   'অটোমেশন':'Automation','মেসেজিং ও অর্ডার কানেক্টর':'Messaging & order connectors',
-  'সংযুক্ত আছে':'Connected','সংযুক্ত নয়':'Not connected','সংযুক্ত নয়':'Not connected',
+  'সংযুক্ত আছে':'Connected','সংযুক্ত নয়':'Not connected',
   'কুপন ও ডিসকাউন্ট':'Coupons & Discounts','নতুন প্রোমো কোড তৈরি':'Create a new promo code',
   'প্রোমো কোড':'Promo code','ডিসকাউন্ট':'Discount','মেয়াদ শেষ':'Expiry',
   'কুপন তৈরি করুন':'Create coupon','চলমান ক্যাম্পেইন কুপন':'Active campaign coupons',
-  'ছাড়':'off','মেয়াদ':'Expiry','স্টাফ কন্ট্রোল':'Staff Control','স্টাফ যোগ করুন':'Add staff',
+  'ছাড়':'off','স্টাফ কন্ট্রোল':'Staff Control','স্টাফ যোগ করুন':'Add staff',
   'অর্ডার হ্যান্ডলার':'Order Handler','ম্যানেজার':'Manager','ভিউয়ার':'Viewer','নিষ্ক্রিয়':'Inactive',
   'সর্বশেষ সক্রিয়':'Last active','মিনিট আগে':'min ago','ঘণ্টা আগে':'hr ago','দিন আগে':'days ago',
   'প্ল্যান তুলনা':'Plan Comparison','মাস':'months','বার্ষিক':'Yearly','চিরদিন':'Forever',
@@ -242,11 +591,11 @@ const EN_EXTRA = {
   'পেমেন্ট করুন':'Make Payment','বকেয়া':'due','পেমেন্ট মাধ্যম বেছে নিন':'Choose payment method',
   'ব্যাংক':'Bank','নম্বর':'number','কপি':'Copy','পেমেন্ট জমা দিন':'Submit payment',
   'সাবস্ক্রিপশন':'Subscription','রিনিউ / পেমেন্ট করুন':'Renew / Pay',
-  'সাপোর্টে যোগাযোগ করুন':'Contact support','ডেলিভারি চার্জ':'Delivery Charge',
+  'ডেলিভারি চার্জ':'Delivery Charge',
   'অসম্পূর্ণ অর্ডার':'Incomplete Orders','কুরিয়ার সেটিংস':'Courier Settings',
-  'কুরিয়ার ট্র্যাকিং':'Courier Tracking','অটোমেশন লগ':'Automation Log',
+  'অটোমেশন লগ':'Automation Log',
   'সাহায্য ও সাপোর্ট':'Help & Support','সাধারণ প্রশ্নাবলি':'Frequently asked questions',
-  'সব FAQ দেখুন':'See all FAQs','নোটিফিকেশন':'Notifications','সব পঠিত':'Mark all read',
+  'সব FAQ দেখুন':'See all FAQs','সব পঠিত':'Mark all read',
   'অপঠিত':'unread','অর্ডার তালিকা':'Order List','আজ মোট':'Total today',
   'পেন্ডিং':'Pending','কনফার্মড':'Confirmed','শিপড':'Shipped','পণ্য তালিকা':'Product List',
   'পণ্য সক্রিয়':'products active','প্রোফাইল এডিট':'Edit Profile','সংরক্ষণ করুন':'Save',
@@ -272,7 +621,7 @@ const EN_EXTRA = {
   'ট্রাফিক ট্রেন্ড':'Traffic trend','শীর্ষ পেজ':'Top pages','ভিজিটর সোর্স':'Visitor sources',
   'ডিভাইস বিভাজন':'Device split','মোবাইল':'Mobile','ডেস্কটপ':'Desktop',
   'ভিজিটর লোকেশন':'Visitor location','কোন জেলা থেকে কাস্টমার আসছে দেখুন':'See which districts customers come from',
-  'ঘণ্টা':'Hour','দিন':'Day','সপ্তাহ':'Week','অন্যান্য':'Other',
+  'সপ্তাহ':'Week','অন্যান্য':'Other',
   'সিস্টেম ও সার্ভার':'System & Server','সাইট অনলাইন':'Site online',
   'স্পিড স্কোর':'Speed score','সিকিউরিটি ও ডোমেইন':'Security & domain',
   'হোস্টিং রিসোর্স':'Hosting resources','আপডেট ও ব্যাকআপ':'Updates & backup',
@@ -286,54 +635,54 @@ const EN_EXTRA = {
   'পিকআপ বাকি':'Pickup pending','পিকআপ':'Pickup','ট্রানজিট':'Transit','ডেলিভারি':'Delivery',
   'সম্পন্ন':'Done','হাব':'Hub','বুকিং হয়েছে':'Booked','লিংকে ট্র্যাক করুন':'Track via link',
   'সংযুক্ত কুরিয়ার নির্বাচন করুন':'Choose connected couriers',
-  'অটো পার্সেল বুকিং চালু':'Auto parcel booking on','অটো ট্র্যাকিং আপডেট':'Auto tracking updates',
+  'অটো ট্র্যাকিং আপডেট':'Auto tracking updates',
   'ডেলিভারি স্ট্যাটাস নিজে থেকেই আপডেট হবে':'Delivery status updates automatically',
   'সেভ ও টেস্ট করুন':'Save & test','কাস্টম API বা ট্র্যাকিং লিংক যোগ করুন':'Add custom API or tracking link',
   'যোগ করা কাস্টম কুরিয়ার':'Added custom couriers','টি যুক্ত':'added','এডিট':'Edit',
-  'আরেকটি কাস্টম কুরিয়ার যোগ করুন':'Add another custom courier','অন্যান্য কুরিয়ার':'Other couriers',
+  'আরেকটি কাস্টম কুরিয়ার যোগ করুন':'Add another custom courier',
   'শুধু ট্র্যাকিং লিংক':'Tracking link only','ম্যানুয়াল নম্বর ও লিংক শেয়ার':'Manual number & link sharing',
-  'অটো API ট্র্যাকিং চালু':'Auto API tracking on','যোগ করুন':'Add',
+  'অটো API ট্র্যাকিং চালু':'Auto API tracking on',
   'নতুন অর্ডার':'New order','নতুন মেসেজ':'New message','স্টক কম':'Low stock',
   'অর্ডার কনফার্ম বাকি':'Order confirmation pending','সাবস্ক্রিপশন মেয়াদ':'Subscription expiry',
   'পেমেন্ট':'Payment','সিস্টেম ঘোষণা':'System announcement','শান্ত সময় ও সাউন্ড':'Quiet hours & sound',
   'রাতে বিরক্ত করবেন না':'Do not disturb at night','নোটিফিকেশন সাউন্ড':'Notification sound',
-  'ভাইব্রেশন':'Vibration','সেটিংস সংরক্ষণ করুন':'Save settings','নোটিফিকেশনের ধরন':'Notification types',
-  'অ্যাপ পুশ':'App push','ইমেইল':'Email','রাত':'Night','সকাল':'Morning',
+  'ভাইব্রেশন':'Vibration','সেটিংস সংরক্ষণ করুন':'Save settings',
+  'অ্যাপ পুশ':'App push','ইমেইল':'Email','সকাল':'Morning',
   'সাম্প্রতিক পাঠানো নোটিফিকেশন':'Recently sent notifications',
   'স্টাফ বিস্তারিত':'Staff Detail','নাম':'Name','রোল':'Role','অনুমতি':'Permissions',
   'সরাসরি কথা বলুন':'Talk directly','প্রতিদিন সকাল':'Daily','রাত':'night',
   'সাপোর্টে মেসেজ দিন':'Message support','সর্বশেষ আপডেট':'Last updated',
-  'ডিসেম্বর':'December','জানুয়ারি':'January','ফেব্রুয়ারি':'February',
+  'জানুয়ারি':'January','ফেব্রুয়ারি':'February',
   'আপনার দোকান':'Your Shop','মালিক':'Owner','ডেমো':'DEMO',
   'আজকের':'Today','গতকালের':'Yesterday','কনফার্মেশন':'Confirmation','কনফার্ম':'Confirm',
   'নোটিফিকেশনের ধরন':'Notification types','নোটিফিকেশন':'Notifications',
   'সব ফিচার এক জায়গায়':'All features in one place','সব ফিচার':'All features',
   'সাপোর্টে যোগাযোগ করুন':'Contact support','সাপোর্টে যোগাযোগ':'Contact support',
   'সাপোর্টে':'Support','সাপোর্ট':'Support','যোগাযোগ':'Contact',
-  '৩০ দিন বাকি':'30 days left','দিন বাকি':'days left','বাকি':'left',
-  'নতুন পণ্য যোগ করুন':'Add New Product','নতুন পণ্য':'New Product','পণ্য যোগ':'Add Product',
+  '৩০ দিন বাকি':'30 days left','দিন বাকি':'days left','বাকি আছে':'Pending','বাকি':'left',
+  'নতুন পণ্য':'New Product','পণ্য যোগ':'Add Product',
   'অর্ডার যোগ':'Add Order','যোগ করুন':'Add','যোগ':'Add','নতুন':'New',
-  'অর্ডারের':'Orders','পণ্যের':'Products','প্রোফাইলের':'Profile',
-  'ধরন':'types','এর':'','মেয়াদ':'validity','প্ল্যানের':'Plan',
+  'অর্ডারের পণ্য':'Order items','অর্ডারের':'Order','পণ্যের':'Product','প্রোফাইলের':'Profile',
+  'ধরন':'types','মেয়াদ':'validity','প্ল্যানের':'Plan',
   'স্টক আপডেট':'Update Stock','স্টক':'Stock','সেভ':'Save','সংরক্ষণ':'Save',
   'ছবি':'Image','প্রধান ছবি':'Featured image','গ্যালারি':'Gallery',
   'মূল তথ্য':'Basic info','দাম ও অফার':'Price & offers','ক্যাটাগরি ও ট্যাগ':'Categories & tags',
   'ভ্যারিয়েশন':'Variations','শিপিং':'Shipping','আরো অপশন':'More options',
-  'ক্রেতার নাম':'Customer name','মোবাইল নম্বর':'Mobile number','ডেলিভারি ঠিকানা':'Delivery address',
-  'পণ্য নির্বাচন করুন':'Select product','পরিমাণ':'Quantity','অর্ডার কনফার্ম করুন':'Confirm Order',
+  'মোবাইল নম্বর':'Mobile number','ডেলিভারি ঠিকানা':'Delivery address',
+  'পণ্য নির্বাচন করুন':'Select product','অর্ডার কনফার্ম করুন':'Confirm Order',
   'সব অর্ডার':'All orders','সব পণ্য':'All products','জরুরি স্টক প্রয়োজন':'Urgent stock needed',
-  'মাত্র':'only','শেষ':'out','আছে':'available','কম':'low',
+  'মাত্র':'only','শেষ':'out','কম':'low',
   'সব পঠিত করুন':'Mark all read','কনফার্ম বাকি':'confirmation pending','পিক':'Peak',
-  'সাইজ':'Size','টি':'','দ্রুত − / + দিয়ে স্টক ঠিক করুন':'Use − / + to adjust stock',
+  'সাইজ':'Size','দ্রুত − / + দিয়ে স্টক ঠিক করুন':'Use − / + to adjust stock',
   'দ্রুত':'Quickly','ঠিক করুন':'adjust','ও':'&','আপলোড করুন':'Upload','আপলোড':'Upload',
   'ড্র্যাগ করে সাজান':'drag to arrange','পারমালিংক':'Permalink','পণ্যের ধরন':'Product type',
   'বা':'or','সর্বোচ্চ':'max','নির্বাচন করুন':'Select','জানু':'Jan','ডিসেম্বর':'December',
-  'করুন':'','করব':'','হবে':'','হলে':'','দিয়ে':'','দিয়ে':'','থেকে':'','সাথে':'','কীভাবে':'How',
+  'কীভাবে':'How',
   'নতুন অর্ডার কনফার্ম হলে ক্রেতাকে সাথে সাথে হোয়াটসঅ্যাপ মেসেজ পাঠানো হবে।':'When a new order is confirmed, the customer instantly gets a WhatsApp message.',
   'দোকানের প্রতিটি নতুন অর্ডার ও স্টক অ্যালার্ট সরাসরি টেলিগ্রাম গ্রুপে যাবে।':'Every new order and stock alert goes straight to your Telegram group.',
   'ফেসবুক পেজের মেসেঞ্জার থেকে সরাসরি অর্ডার ও অটো-রিপ্লাই চালু করুন।':'Take orders and auto-replies directly from your Facebook Page Messenger.',
-  'WhatsApp না থাকলে SMS পাঠান':'Send SMS if WhatsApp is unavailable',
-  'অটো ফলব্যাক ডেলিভারি':'Auto fallback delivery','সরাসরি':'Directly','ক্রেতাকে':'customer',
+  
+  'অটো ফলব্যাক ডেলিভারি':'Auto fallback delivery','সরাসরি':'Directly',
   'পাঠানো':'sent','মেসেজ':'Message','হোয়াটসঅ্যাপ':'WhatsApp','টেলিগ্রাম':'Telegram',
   'কুরিয়ারে পার্সেল বুকিং কীভাবে করব?':'How do I book a courier parcel?',
   'অর্ডার ডিটেইলস পেজে গিয়ে':'On the order details page, tap',
@@ -353,11 +702,11 @@ const EN_EXTRA = {
   'এক্সর্নাল / অ্যাফিলিয়েট':'External / Affiliate','সংক্ষিপ্ত বিবরণ':'Short description',
   'বিস্তারিত বিবরণ':'Long description','বিবরণ':'Description','রং':'color','ওজন':'weight',
   'মাপ':'size','ড্রাফট':'Draft','পাবলিশ':'Publish','শপ লোগো':'Shop logo','লোগো':'logo',
-  'বট':'bot','মেসেঞ্জার':'Messenger','না থাকলে':'if unavailable','যাবে':'will be sent',
+  'বট':'bot','মেসেঞ্জার':'Messenger','না থাকলে':'if unavailable',
   'এবং তারপর':'and then','এবং':'and','তারপর':'then','দুঃখিত':'Sorry','এখনই':'right away',
   'করে দিচ্ছি':'doing it','ধন্যবাদ':'thank you','আগের':'Previous','খুব ভালো ছিল':'was very good',
   'আবার':'again','করলাম':'placed','পাঞ্জাবির':'Panjabi',
-  'জিইসি মোড়':'GEC Mor','খুলশী':'Khulshi','আজ':'Today','সকাল ৭টা':'7 AM','৭টা':'7 AM','১০টা':'10','এক্সটার্নাল':'External','অটো':'Auto','শপ':'Shop','পাঞ্জাবিটা':'The panjabi','অ্যাফিলিয়েট':'Affiliate','১টি':'1 pc','ড্যাশবোর্ড ওভারভিউ':'Dashboard Overview','ওভারভিউ':'Overview','শনিবার':'Saturday','সাপ্তাহিক বিক্রির গ্রাফ':'Weekly sales graph','বিক্রির গ্রাফ':'sales graph','শেষ ৭ দিন':'Last 7 days','সব অর্ডার দেখুন':'View all orders','অর্ডার আইডি':'Order ID','ফোন':'Phone','অবস্থা':'Status','বৃহস্পতিবার':'Thu','বৃহ':'Thu','বৃহঃ':'Thu','সময়':'Time','পরিবর্তন':'Change','সাদা':'White','আপডেট':'Update','সফল':'successful','মাত্র ৩টি বাকি':'only 3 left','টি বাকি':'left','প্ল্যানের মেয়াদ আরো':'plan validity:','দিন':'days','পাঞ্জাবিটার':'The panjabi','WhatsApp না থাকলে অটো SMS যাবে':'Auto SMS if WhatsApp is unavailable','WhatsApp না থাকলে SMS পাঠান':'Send SMS if WhatsApp is unavailable','ট্যাক্স':'Tax','দৃশ্যমানতা':'Visibility','তারিখ':'date',
+  'জিইসি মোড়':'GEC Mor','খুলশী':'Khulshi','আজ':'Today','সকাল ৭টা':'7 AM','৭টা':'7 AM','১০টা':'10','এক্সটার্নাল':'External','অটো':'Auto','শপ':'Shop','পাঞ্জাবিটা':'The panjabi','অ্যাফিলিয়েট':'Affiliate','১টি':'1 pc','ড্যাশবোর্ড ওভারভিউ':'Dashboard Overview','ওভারভিউ':'Overview','শনিবার':'Saturday','সাপ্তাহিক বিক্রির গ্রাফ':'Weekly sales graph','বিক্রির গ্রাফ':'sales graph','শেষ ৭ দিন':'Last 7 days','সব অর্ডার দেখুন':'View all orders','অর্ডার আইডি':'Order ID','ফোন':'Phone','অবস্থা':'Status','বৃহস্পতিবার':'Thu','বৃহ':'Thu','বৃহঃ':'Thu','পরিবর্তন':'Change','সাদা':'White','আপডেট':'Update','সফল':'successful','মাত্র ৩টি বাকি':'only 3 left','টি বাকি':'left','প্ল্যানের মেয়াদ আরো':'plan validity:','পাঞ্জাবিটার':'The panjabi','WhatsApp না থাকলে অটো SMS যাবে':'Auto SMS if WhatsApp is unavailable','WhatsApp না থাকলে SMS পাঠান':'Send SMS if WhatsApp is unavailable','ট্যাক্স':'Tax','দৃশ্যমানতা':'Visibility','তারিখ':'date',
   'দীর্ঘ বিবরণ (Long Description)':'Long description','প্রকাশিত (Published)':'Published',
   'হোয়াটসঅ্যাপ না থাকলে SMS পাঠান':'Send SMS if WhatsApp is unavailable','দেখুন':'View','বারকোড':'Barcode','ক্লাস':'class','সাধারণ':'Standard',
   'নতুন পণ্য যোগ':'Add New Product','ছবি (Featured ও গ্যালারি)':'Images (Featured & Gallery)',
@@ -374,7 +723,7 @@ const EN_EXTRA = {
   'শুধু সার্চ':'Search only','শুধু শপ':'Shop only','কোড':'Code','অ্যাকশন':'Action',
   'সিম্পল (Simple)':'Simple','ভ্যারিয়েবল (Variable)':'Variable','শিপ হলে SMS':'SMS when shipped','মোট টাকা':'Total amount','ট্যাক্সযোগ্য':'Taxable','ট্যাক্সমুক্ত':'Tax-free',
   'দৃশ্যমান':'Visible','সাধারণ ডেলিভারি':'Standard Delivery','ব্যাকঅর্ডারে':'On backorder',
-  'ক্রেতাকে জানিয়ে':'Notify customer','অর্ডার করার পর কাস্টমারকে দেখানোর নোট':'Note to show customer after ordering','প্রিমিয়াম কটন পাঞ্জাবি':'Premium cotton panjabi',
+  'ক্রেতাকে জানিয়ে':'Notify customer','প্রিমিয়াম কটন পাঞ্জাবি':'Premium cotton panjabi',
   'পণ্যের মূল বৈশিষ্ট্য':'Product key features','কমা দিয়ে':'separate with commas',
   'কার্টে দেখানোর পণ্য':'Products to show in cart','ক্রেতাকে':'customer',
   'সংশ্লিষ্ট পণ্য খুঁজুন':'Search related products','API Key দিন':'Enter API Key','Secret Key দিন':'Enter Secret Key',
@@ -385,15 +734,33 @@ const EN_EXTRA = {
   'নতুন ক্যাটাগরির নাম':'New category name','পরিমাণ':'Amount','সময়':'Time','সময়':'Time','মোট পরিমাণ':'Total amount','মূল বৈশিষ্ট্য':'key features',
   'যেমন':'e.g.','দৈর্ঘ্য':'Length','প্রস্থ':'Width','উচ্চতা':'Height','ওজন (কেজি)':'Weight (kg)',
   'ঐচ্ছিক':'optional','ব্যবসার':'business','সম্পর্কে':'about','জিজ্ঞাসা করুন':'Ask',
-  'পণ্যের মূল বৈশিষ্ট্য লিখুন':'Write the product key features','বিস্তারিত লিখুন':'Write details','হয়েছে':'','কাস্টম':'Custom','সেটআপ':'Setup','যেকোনো':'Any','লোকাল':'local','থার্ড-পার্টি':'third-party','কানেকশন':'Connection','ট্র্যাকিং':'Tracking','প্যাটার্ন':'pattern','সহায়তা':'Help','অংশটি':'part','স্বয়ংক্রিয়ভাবে':'automatically','পার্সেলের':'parcel','পূরণ':'filled','টেস্ট':'test','সাড়া':'response','পাওয়া গেছে':'received','তখনই':'only then','কাজ করবে':'will work','যখন':'when','সুবিধা দেয়':'provides','শেয়ার':'share','অ্যাসাইন করা':'Assigned','চ্যাট':'chats','পারমিশন':'Permission','দেখা':'view','ক্রেতার':'Customer','বিক্রি':'Sales','পরিচালনা':'manage','সাম্প্রতিক':'Recent','কার্যক্রম':'activity','করেছেন':'did','উপরের':'above','নম্বরে':'number','ট্রান্সফার':'transfer','নিচে':'below','স্ক্রিনশট':'screenshot','দিন':'days','ম্যানুয়াল':'Manual','ভেরিফিকেশন':'verification','গ্রেস':'grace','পিরিয়ড':'period','যাচাই':'verify','করে':'and','ম্যানুয়ালি':'manually','চালু':'activate','সাধারণত':'usually','কয়েক':'a few','ঘণ্টার':'hours','মধ্যে':'within','মেয়াদের':'expiry','পরও':'after','কিছুদিন':'some days','থাকবে':'remains','হঠাৎ':'suddenly','বন্ধ':'off','ইতিহাস':'history','এই মাসে':'This month','প্রশ্ন':'questions','আপনার':'your','আসল':'real','ডেটা':'data','থেকে':'from','উত্তর দেয়':'answers','কোন':'Which','সবচেয়ে':'most','ভালো চলছে':'selling well','কোনটা':'Which one','প্রমোট করবো':'should I promote','যুক্ত':'add','কোন ডেটা':'What data','সিঙ্ক':'sync','হওয়া':'','তালিকা':'list','সারাংশ':'summary','দৈনিক':'Daily','হিসাব':'report','প্রতি':'Every','পরিবর্তনের':'change','শিট':'sheet','হয়':'is','আসসালামু আলাইকুম':'Assalamu alaikum','ওয়ালাইকুম আসসালাম':'Walaikum assalam','ইয়ারবাডটার':'earbuds','ব্যাটারি':'battery','কতক্ষণ':'how long','যাবে':'last','কেসসহ':'with case','প্রায়':'about','ঘণ্টা':'hours','ব্যাকআপ':'backup','পাবেন':'you get','দাম কত':'What is the price','ওই':'that','শুধু':'only','লিংক':'link','করা':'','মি.':'min','আগে':'ago','উত্তর':'reply','দিয়েছেন':'gave','ঘ.':'hr','বর্তমানে':'Currently','সরান':'Remove','না':'not','দাম':'Price','স্বয়ংক্রিয়ভাবে':'automatically','টি':'','হয়েছে':'','হয়েছে':'','৪টি':'4'
+  'পণ্যের মূল বৈশিষ্ট্য লিখুন':'Write the product key features','বিস্তারিত লিখুন':'Write details','কাস্টম':'Custom','সেটআপ':'Setup','যেকোনো':'Any','লোকাল':'local','থার্ড-পার্টি':'third-party','কানেকশন':'Connection','ট্র্যাকিং':'Tracking','প্যাটার্ন':'pattern','সহায়তা':'Help','অংশটি':'part','স্বয়ংক্রিয়ভাবে':'automatically','পার্সেলের':'parcel','পূরণ':'filled','সাড়া':'response','পাওয়া গেছে':'received','তখনই':'only then','কাজ করবে':'will work','যখন':'when','সুবিধা দেয়':'provides','শেয়ার':'share','অ্যাসাইন করা':'Assigned','চ্যাট':'chats','পারমিশন':'Permission','দেখা':'view','ক্রেতার নাম':'Customer name','ক্রেতার':'Customer','বিক্রি':'Sales','পরিচালনা':'manage','সাম্প্রতিক':'Recent','কার্যক্রম':'activity','করেছেন':'did','উপরের':'above','নম্বরে':'number','ট্রান্সফার':'transfer','নিচে':'below','স্ক্রিনশট':'screenshot','দিন':'days','ম্যানুয়াল':'Manual','ভেরিফিকেশন':'verification','গ্রেস':'grace','পিরিয়ড':'period','যাচাই':'verify','করে':'and','ম্যানুয়ালি':'manually','চালু':'activate','সাধারণত':'usually','কয়েক':'a few','ঘণ্টার':'hours','মধ্যে':'within','মেয়াদের':'expiry','পরও':'after','কিছুদিন':'some days','থাকবে':'remains','হঠাৎ':'suddenly','বন্ধ':'off','ইতিহাস':'history','এই মাসে':'This month','প্রশ্ন':'questions','আপনার':'your','আসল':'real','ডেটা':'data','থেকে':'from','উত্তর দেয়':'answers','কোন':'Which','সবচেয়ে':'most','ভালো চলছে':'selling well','কোনটা':'Which one','প্রমোট করবো':'should I promote','যুক্ত':'add','কোন ডেটা':'What data','সিঙ্ক':'sync','হওয়া':'','তালিকা':'list','সারাংশ':'summary','দৈনিক':'Daily','হিসাব':'report','প্রতি':'Every','পরিবর্তনের':'change','শিট':'sheet','হয়':'is','আসসালামু আলাইকুম':'Assalamu alaikum','ওয়ালাইকুম আসসালাম':'Walaikum assalam','ইয়ারবাডটার':'earbuds','ব্যাটারি':'battery','কতক্ষণ':'how long','যাবে':'last','কেসসহ':'with case','প্রায়':'about','ঘণ্টা':'hours','ব্যাকআপ':'backup','পাবেন':'you get','দাম কত':'What is the price','ওই':'that','শুধু':'only','লিংক':'link','করা':'','মি.':'min','আগে':'ago','উত্তর':'reply','দিয়েছেন':'gave','ঘ.':'hr','বর্তমানে':'Currently','সরান':'Remove','না':'not','দাম':'Price','স্বয়ংক্রিয়ভাবে':'automatically','টি':'','হয়েছে':'','হয়েছে':'','৪টি':'4'
 };
-const EN_ALL = Object.assign({}, window.EN_DICT || {}, EN_EXTRA);
-for (const k of Object.keys(window.I18N.bn)) {
-  const bn = window.I18N.bn[k], en = window.I18N.en[k];
-  if (typeof bn === 'string' && typeof en === 'string' && bn.length >= 4 &&
-      /[\u0980-\u09FF]/.test(bn) && !bn.includes('{') && !EN_ALL[bn]) EN_ALL[bn] = en;
+/* en-dict.js (49KB) loads lazily, only when English is actually used,
+   so Bangla mode never pays for it. EN_EXTRA alone covers core labels
+   until the dictionary arrives, then translateDom re-runs. */
+let EN_ALL = {}, EN_KEYS = [], enDictPromise = null;
+function buildEnDict() {
+  EN_ALL = Object.assign({}, window.EN_DICT || {}, EN_EXTRA);
+  for (const k of Object.keys(window.I18N.bn)) {
+    const bn = window.I18N.bn[k], en = window.I18N.en[k];
+    if (typeof bn === 'string' && typeof en === 'string' && bn.length >= 4 &&
+        /[\u0980-\u09FF]/.test(bn) && !bn.includes('{') && !EN_ALL[bn]) EN_ALL[bn] = en;
+  }
+  EN_KEYS = Object.keys(EN_ALL).sort((a, b) => b.length - a.length);
 }
-const EN_KEYS = Object.keys(EN_ALL).sort((a, b) => b.length - a.length);
+function ensureEnDict() {
+  if (window.EN_DICT) { buildEnDict(); return Promise.resolve(); }
+  if (!enDictPromise) enDictPromise = new Promise(resolve => {
+    const sc = document.createElement('script');
+    sc.src = 'js/en-dict.js';
+    sc.onload = () => { buildEnDict(); resolve(); };
+    sc.onerror = () => { buildEnDict(); resolve(); };
+    document.head.appendChild(sc);
+  });
+  return enDictPromise;
+}
+buildEnDict();
 function toEn(s) {
   let out = s;
   for (const k of EN_KEYS) {
@@ -409,15 +776,47 @@ function toEn(s) {
            .replace(/\s{2,}/g, ' ');
   return enDigits(out);
 }
+/* User data (customer/product/shop/staff names, addresses, notes, chat
+   text…) must never be dictionary-rewritten in English mode. Collect
+   every Bangla string in the current db and shield it with placeholders
+   while the surrounding UI text translates. */
+function protectedStrings() {
+  const out = new Set();
+  const walk = v => {
+    if (typeof v === 'string') {
+      if (v.length >= 2 && /[\u0980-\u09FF]/.test(v)) out.add(v);
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(db());
+  if (S.session && S.session.name) out.add(S.session.name);
+  return [...out].sort((a, b) => b.length - a.length);
+}
+function translateProtected(text, prot) {
+  const saved = [];
+  let out = text;
+  for (const str of prot) {
+    if (!out.includes(str)) continue;
+    const token = '\uE000' + saved.length + '\uE001';
+    saved.push(str);
+    out = out.split(str).join(token);
+  }
+  out = toEn(out);
+  saved.forEach((str, i) => { out = out.split('\uE000' + i + '\uE001').join(str); });
+  return out;
+}
 function translateDom(root) {
   if (S.lang !== 'en') return;
+  const prot = protectedStrings();
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const n of nodes) {
-    if (/[\u0980-\u09FF]/.test(n.nodeValue) &&
-        !(n.parentElement && n.parentElement.classList.contains('material-symbols-outlined')))
-      n.nodeValue = toEn(n.nodeValue);
+    const parent = n.parentElement;
+    if (/[\u0980-\u09FF]/.test(n.nodeValue) && parent &&
+        !parent.classList.contains('material-symbols-outlined') &&
+        !parent.closest('[data-no-translate]'))
+      n.nodeValue = translateProtected(n.nodeValue, prot);
   }
   const seenLegal = {};
   leafEls(root).forEach(e => {
@@ -427,10 +826,10 @@ function translateDom(root) {
       seenLegal[tx] = 1;
     }
   });
-  $$('[placeholder],[aria-label],[title]', root).forEach(el => {
-    for (const a of ['placeholder','aria-label','title']) {
+  $$('[placeholder],[aria-label],[title],[alt]', root).forEach(el => {
+    for (const a of ['placeholder','aria-label','title','alt']) {
       const v = el.getAttribute(a);
-      if (v && /[\u0980-\u09FF]/.test(v)) el.setAttribute(a, toEn(v));
+      if (v && /[\u0980-\u09FF]/.test(v)) el.setAttribute(a, translateProtected(v, prot));
     }
   });
 }
@@ -443,7 +842,7 @@ const NAV_ITEMS = [
   { route:'menu', icon:'grid_view', label:() => t('menu') }
 ];
 function navHtml() {
-  if (!S.session || PREAUTH.includes(route.name) || role() === 'admin') return '';
+  if (!S.session || ['login','admin-login'].includes(route.name) || role() === 'admin') return '';
   if (window.innerWidth >= 1024) return '';
   const active = NAV_ITEMS.some(i => i.route === route.name) ? route.name
     : route.name === 'settings' ? 'menu' : '';
@@ -515,28 +914,11 @@ function screenFor() {
 }
 
 /* ---------- hydration: wire db data onto Stitch markup ---------- */
-function setText(el, v) { if (el) el.textContent = v; }
 function findByText(root, txt) {
   return $$('*', root).find(e => e.children.length === 0 && e.textContent.trim() === txt);
 }
 function replaceText(root, from, to) {
   const el = findByText(root, from); if (el) el.textContent = to; return el;
-}
-function headerBadge(root) {
-  /* small demo badge in fixed slot before bell; bell/profile never shift */
-  const bell = $$('a', root).find(a => a.getAttribute('href') === '#/notifications');
-  if (!bell || !bell.parentElement) return;
-  const slot = document.createElement('span');
-  slot.className = 'fd-demo-slot';
-  if (S.mode === 'demo') slot.innerHTML = '<span class="fd-demo-badge">' +
-    esc(S.lang === 'en' ? 'DEMO' : 'ডেমো') + '</span>';
-  bell.parentElement.insertBefore(slot, bell);
-  const badge = bell.querySelector('span.absolute, span[class*="absolute"]');
-  if (badge) {
-    const n = unread();
-    badge.textContent = S.lang === 'en' ? String(n) : bnDigits(n);
-    badge.style.display = n ? '' : 'none';
-  }
 }
 function scopedOrders() {
   let list = db().orders.slice();
@@ -544,15 +926,65 @@ function scopedOrders() {
   return list;
 }
 const STATUS_BN = { pending:'পেন্ডিং', confirmed:'কনফার্মড', shipped:'শিপড',
-                    delivered:'ডেলিভার্ড', cancelled:'বাতিল' };
-const statusLabel = st => S.lang === 'en'
-  ? st[0].toUpperCase() + st.slice(1) : STATUS_BN[st];
+                    delivered:'ডেলিভার্ড', cancelled:'বাতিল',
+                    processing:'প্রসেসিং', on_hold:'হোল্ডে আছে',
+                    completed:'সম্পন্ন', returned:'ফেরত এসেছে',
+                    refunded:'রিফান্ড হয়েছে', failed:'ব্যর্থ' };
+const STATUS_EN = { pending:'Pending', confirmed:'Confirmed', shipped:'Shipped',
+                    delivered:'Delivered', cancelled:'Cancelled',
+                    processing:'Processing', on_hold:'On hold',
+                    completed:'Completed', returned:'Returned',
+                    refunded:'Refunded', failed:'Failed' };
+const statusLabel = st => (S.lang === 'en' ? STATUS_EN : STATUS_BN)[st]
+  || String(st || '').replace(/_/g, ' ');
 
+/* আজকের কাজ: one action queue from real state. Only non-zero items. */
+function actionQueueHtml() {
+  const orders = scopedOrders();
+  const pending = orders.filter(o => o.status === 'pending').length;
+  const low = db().products.filter(pr => pr.stock <= 5).length;
+  const inc = (c3().incomplete || []).length;
+  const unreadMsgs = (c3().threads || []).reduce((a, th) => a + numOf(th.unread), 0);
+  const items = [
+    [pending, 'phone_callback', L('টি অর্ডার কনফার্ম বাকি', ' orders to confirm'), '#/orders', 'pending'],
+    [low, 'inventory_2', L('টি পণ্যে স্টক কম', ' products low on stock'), '#/stock'],
+    [inc, 'shopping_cart_checkout', L('টি অসম্পূর্ণ অর্ডার', ' incomplete orders'), '#/incomplete'],
+    [unreadMsgs, 'forum', L('টি নতুন মেসেজ', ' unread messages'), '#/inbox']
+  ].filter(i => i[0] > 0);
+  const body = items.length ? items.map(i =>
+    '<a class="fd-queue-item" href="' + i[3] + '"' +
+    (i[4] ? ' data-queue-tab="' + i[4] + '"' : '') + '>' +
+    '<span class="fd-menu-ico"><span class="material-symbols-outlined">' + i[1] + '</span></span>' +
+    '<span style="flex:1"><b>' + esc(num(i[0])) + '</b>' + esc(i[2]) + '</span>' +
+    '<span class="material-symbols-outlined" style="opacity:.45">chevron_right</span></a>').join('')
+    : '<p class="fd-queue-clear">' + esc(L('সব কাজ শেষ — আজ আর কিছু বাকি নেই', 'All clear — nothing pending today')) + '</p>';
+  return '<section id="fd-action-queue" class="fd-card fd-queue">' +
+    '<h2 class="font-title text-title-lg">' + esc(L('আজকের কাজ', "Today's tasks")) + '</h2>' +
+    body + '</section>';
+}
+function homeHost(root) {
+  const main = $('main', root);
+  if (main) return main;
+  const aside = $('aside', root);
+  if (aside && aside.parentElement) {
+    const sib = [...aside.parentElement.children].find(c => c !== aside);
+    if (sib) return sib;
+  }
+  return root.firstElementChild;
+}
+function insertActionQueue(root) {
+  const host = homeHost(root);
+  if (!host || $('#fd-action-queue', root)) return;
+  const header = $('header', host);
+  if (header && window.innerWidth >= 1024) {
+    header.insertAdjacentHTML('afterend',
+      '<div class="fd-home-cards">' + actionQueueHtml() + '</div>');
+  } else host.insertAdjacentHTML('afterbegin', actionQueueHtml());
+}
 function hydrateHome(root) {
   replaceText(root, 'তানভীর হাসান', identity().name);
   const d = db(), orders = scopedOrders();
-  const sales = orders.filter(o => ['confirmed','shipped','delivered'].includes(o.status))
-    .reduce((s, o) => s + orderTotal(o).total, 0);
+  const sales = syncTodaySales();
   replaceText(root, 'আরোহী ফ্যাশন', d.shop.name);
   replaceText(root, '৳48,250', money(sales));
   replaceText(root, '৳৪৮,২৫০', money(sales));
@@ -565,9 +997,13 @@ function hydrateHome(root) {
   replaceText(root, '1,284', numOf(d.shop.websiteUsers).toLocaleString('en-IN'));
   const growth = $$('*', root).find(e => e.children.length === 0 &&
     e.textContent.includes('গতকালের'));
-  if (growth) growth.textContent = S.lang === 'en'
-    ? '+' + numOf(d.shop.salesGrowth) + '% vs yesterday'
-    : 'গতকালের চেয়ে +' + bnDigits(numOf(d.shop.salesGrowth)) + '% বেশি';
+  if (growth) {
+    const g = numOf(d.shop.salesGrowth);
+    if (!g) growth.style.display = 'none';
+    else growth.textContent = S.lang === 'en'
+      ? (g > 0 ? '+' : '') + g + '% vs yesterday'
+      : 'গতকালের তুলনায় ' + (g > 0 ? '+' : '') + bnDigits(g) + '%';
+  }
   const newUsers = $$('*', root).find(e => e.children.length === 0 &&
     e.textContent.includes('আজ নতুন'));
   if (newUsers) newUsers.textContent = S.lang === 'en'
@@ -578,7 +1014,7 @@ function hydrateHome(root) {
   if (cards.length && cards[0].parentElement) {
     const wrap = cards[0].parentElement, proto = cards[0].cloneNode(true);
     cards.forEach(c => c.remove());
-    const recent = orders.slice(0, 3);
+    const recent = orders.slice().sort((a,b) => orderMins(a) - orderMins(b) || String(b.id).localeCompare(String(a.id))).slice(0, 3);
     if (!recent.length) {
       wrap.innerHTML = '<p class="font-body text-body-md text-light-on-surface-variant">' +
         esc(t('noOrders')) + '</p>';
@@ -589,12 +1025,193 @@ function hydrateHome(root) {
       const spans = $$('span', c).filter(e => e.children.length === 0 &&
         !e.classList.contains('material-symbols-outlined'));
       if (spans[0]) spans[0].textContent = o.customer;
-      if (spans[1]) spans[1].textContent = (o.items[0] ? o.items[0].name : '') + ' • ' + ago(o.minsAgo);
+      if (spans[1]) spans[1].textContent = (o.items[0] ? o.items[0].name : '') + ' • ' + ago(orderMins(o));
       if (spans[2]) spans[2].textContent = money(orderTotal(o).total);
       if (spans[3]) spans[3].textContent = statusLabel(o.status);
       wrap.appendChild(c);
     });
   }
+}
+
+/* ---------- orders: saved views + bulk actions ---------- */
+const ORDER_VIEWS = [
+  { key:'pending', tab:'pending', label:() => L('পেন্ডিং','Pending') },
+  { key:'today', today:true, label:() => L('আজকের','Today') },
+  { key:'high', min:2000, label:() => L('বেশি মূল্য','High value') },
+  { key:'outside', outside:true, label:() => L('ঢাকার বাইরে','Outside Dhaka') }
+];
+function savedViews() {
+  if (!Array.isArray(db().savedViews)) db().savedViews = [];
+  return db().savedViews;
+}
+function orderViewFilter(list) {
+  const v = ORDER_VIEWS.find(x => x.key === ui.orderView);
+  if (!v) return list;
+  if (v.today) return list.filter(o => orderMins(o) < 1440);
+  if (v.min) return list.filter(o => orderTotal(o).total >= v.min);
+  if (v.outside) return list.filter(o => o.zone === 'outside' ||
+    (o.district && o.district !== 'ঢাকা'));
+  return list;
+}
+function ordersToolsHtml() {
+  const chips = ORDER_VIEWS.map(v =>
+    '<button type="button" class="fd-view-chip' +
+    (ui.orderView === v.key ? ' on' : '') + '" data-order-view="' + v.key +
+    '" aria-pressed="' + (ui.orderView === v.key) + '">' + esc(v.label()) + '</button>').join('') +
+    savedViews().map(v =>
+      '<span class="fd-view-chip-wrap"><button type="button" class="fd-view-chip' +
+      (ui.orderView === v.id ? ' on' : '') + '" data-order-view="' + esc(v.id) +
+      '" aria-pressed="' + (ui.orderView === v.id) + '">' + esc(v.name) + '</button>' +
+      '<button type="button" class="fd-view-del" data-view-delete="' + esc(v.id) +
+      '" aria-label="' + esc(L('ভিউ মুছুন','Delete view')) + '">×</button></span>').join('');
+  const selCount = Object.keys(ui.selectedOrders).length;
+  return '<div id="fd-orders-tools" class="fd-orders-tools">' +
+    '<div class="fd-view-row" role="group" aria-label="' +
+      esc(L('সেভ করা ভিউ','Saved views')) + '">' + chips +
+      '<button type="button" class="fd-view-chip ghost" data-view-save-toggle="1">+ ' +
+      esc(L('ভিউ সেভ','Save view')) + '</button>' +
+      (role() !== 'viewer'
+        ? '<button type="button" class="fd-view-chip ghost' + (ui.bulkMode ? ' on' : '') +
+          '" data-bulk-toggle="1" aria-pressed="' + ui.bulkMode + '">' +
+          esc(ui.bulkMode ? L('বাছাই বন্ধ','Done selecting') : L('একসাথে বাছুন','Select many')) +
+          '</button>' : '') +
+    '</div>' +
+    '<div id="fd-view-save-row" class="fd-view-save-row" hidden>' +
+      '<input id="fd-view-name" class="fd-input" maxlength="40" placeholder="' +
+      esc(L('ভিউয়ের নাম (যেমন: আজকের পেন্ডিং)','View name (e.g. Today pending)')) + '">' +
+      '<button type="button" class="fd-btn-main" data-view-save="1" style="width:auto;padding:12px 20px">' +
+      esc(L('সেভ','Save')) + '</button></div>' +
+    (ui.bulkMode && selCount
+      ? '<div id="fd-bulk-bar" class="fd-bulk-bar" role="region" aria-label="' +
+        esc(L('একসাথে কাজ','Bulk actions')) + '">' +
+        '<b>' + num(selCount) + esc(L('টি বাছাই',' selected')) + '</b>' +
+        '<button type="button" data-bulk-action="confirmed">' + esc(L('কনফার্ম','Confirm')) + '</button>' +
+        '<button type="button" data-bulk-action="shipped">' + esc(L('শিপ','Ship')) + '</button>' +
+        '<button type="button" data-bulk-action="delivered">' + esc(L('ডেলিভার্ড','Delivered')) + '</button>' +
+        '<button type="button" class="danger" data-bulk-action="cancelled">' + esc(L('বাতিল','Cancel')) + '</button>' +
+        '<button type="button" data-bulk-clear="1" aria-label="' + esc(L('বাছাই মুছুন','Clear selection')) + '">×</button></div>'
+      : '') +
+    '</div>';
+}
+function applyOrderView(key) {
+  if (ui.orderView === key) { ui.orderView = null; render(false); return; }
+  ui.orderView = key;
+  const preset = ORDER_VIEWS.find(v => v.key === key);
+  const saved = savedViews().find(v => v.id === key);
+  if (preset && preset.tab) { ui.orderTab = preset.tab; ui.desktopOrderTab = preset.tab; }
+  if (saved) { ui.orderTab = saved.tab || ui.orderTab; ui.desktopOrderTab = ui.orderTab; ui.orderQuery = saved.query || ''; ui.desktopOrderQuery = ui.orderQuery; }
+  ui.selectedOrders = {};
+  render(false);
+}
+async function bulkOrderAction(action) {
+  if (role() === 'viewer') { toast(t('noPermission', 'অনুমতি নেই'), 'error'); return; }
+  const targets = scopedOrders().filter(o =>
+    ui.selectedOrders[o.id] && (ORDER_FLOW[action] || []).includes(o.status));
+  if (!targets.length) {
+    toast(L('এই ধাপে যাওয়ার মতো বাছাই করা অর্ডার নেই',
+            'No selected order can move to this step'), 'error'); return;
+  }
+  if (action === 'cancelled' &&
+      !(await askConfirm(num(targets.length) +
+        L('টি অর্ডার বাতিল করবেন?', ' orders will be cancelled. Continue?'), true))) return;
+  const prev = targets.map(o => [o, o.status]);
+  targets.forEach(o => setOrderStatus(o, action));
+  ui.selectedOrders = {}; save(); render(false);
+  const label = statusLabel(action) + ' • ' + num(targets.length);
+  if (action === 'cancelled') { toast(label); return; }
+  toast(label, { actionLabel: L('ফিরিয়ে নিন', 'Undo'), onAction: () => {
+    prev.forEach(([o, st]) => setOrderStatus(o, st));
+    save(); render(false);
+    toast(L('আগের অবস্থায় ফেরানো হয়েছে', 'Reverted'));
+  } });
+}
+
+/* ---------- home: activation checklist + COD cash card ---------- */
+function checklistHtml() {
+  if (!isOwner() || db().checklistDismissed) return '';
+  const dv = c3().delivery || {};
+  const steps = [
+    [!!(c3().profile && (c3().profile.phone || c3().profile.email)) ||
+      db().shop.name !== 'আপনার দোকান',
+     L('দোকানের তথ্য দিন','Add shop info'), '#/profile-edit'],
+    [db().products.length > 0, L('প্রথম পণ্য যোগ করুন','Add your first product'),
+     '#/product-add'],
+    [!!dv.setByUser, L('ডেলিভারি চার্জ ঠিক করুন','Set delivery charges'),
+     '#/delivery-settings'],
+    [(c3().couriers || []).some(cu => cu.on),
+     L('কুরিয়ার চালু করুন','Turn on a courier'), '#/courier'],
+    [db().orders.length > 0, L('প্রথম অর্ডার নিন','Take your first order'),
+     '#/order-add']
+  ];
+  const done = steps.filter(x => x[0]).length;
+  if (done === steps.length) return '';
+  return '<section id="fd-checklist" class="fd-card fd-checklist">' +
+    '<div class="fd-checklist-head"><h2 class="font-title text-title-lg">' +
+    esc(L('দোকান চালু করার ধাপ','Get your shop running')) + '</h2>' +
+    '<span class="fd-chip">' + num(done) + '/' + num(steps.length) + '</span>' +
+    '<button type="button" class="fd-view-del" data-checklist-dismiss="1" aria-label="' +
+    esc(L('বন্ধ করুন','Dismiss')) + '">×</button></div>' +
+    '<div class="fd-progress" role="progressbar" aria-valuenow="' + done +
+    '" aria-valuemin="0" aria-valuemax="' + steps.length + '"><i style="width:' +
+    Math.round(done / steps.length * 100) + '%"></i></div>' +
+    steps.map(([ok, label, href]) =>
+      '<a class="fd-queue-item' + (ok ? ' fd-step-done' : '') + '" href="' + href + '">' +
+      '<span class="fd-menu-ico"><span class="material-symbols-outlined">' +
+      (ok ? 'check_circle' : 'schedule') + '</span></span>' +
+      '<span style="flex:1">' + esc(label) + '</span>' +
+      '<span class="material-symbols-outlined" style="opacity:.45">chevron_right</span></a>'
+    ).join('') + '</section>';
+}
+function codCardHtml() {
+  if (role() === 'viewer') return '';
+  const shipments = (c3().shipments || []).filter(sh => numOf(sh.stage) < 3);
+  const inTransit = shipments.reduce((s, sh) => s + numOf(sh.cod), 0);
+  const orders = scopedOrders();
+  const toShip = orders.filter(o => o.status === 'confirmed')
+    .reduce((s, o) => s + orderTotal(o).total, 0);
+  const delivered = orders.filter(o => o.status === 'delivered')
+    .reduce((s, o) => s + orderTotal(o).total, 0);
+  if (!inTransit && !toShip && !delivered) return '';
+  const row = (label, val, href, tab) =>
+    '<a class="fd-queue-item" href="' + href + '"' +
+    (tab ? ' data-queue-tab="' + tab + '"' : '') + '><span style="flex:1">' +
+    esc(label) + '</span><b>' + esc(money(val)) + '</b></a>';
+  return '<section id="fd-cod-card" class="fd-card fd-queue">' +
+    '<h2 class="font-title text-title-lg">' +
+    esc(L('COD ক্যাশ','COD cash')) + '</h2>' +
+    row(L('কুরিয়ারের কাছে পাওনা','Due from courier') +
+        (shipments.length ? ' • ' + num(shipments.length) + L('টি পার্সেল',' parcels') : ''),
+        inTransit, '#/shipments') +
+    row(L('পাঠানো বাকি (কনফার্মড)','Confirmed, to ship'), toShip, '#/orders', 'confirmed') +
+    row(L('ডেলিভার্ড থেকে পাওয়া','Collected from delivered'), delivered, '#/reports') +
+    '</section>';
+}
+function insertHomeCards(root) {
+  const main = homeHost(root);
+  if (!main) return;
+  const queue = $('#fd-action-queue', root);
+  if (!$('#fd-checklist', root)) {
+    const html = checklistHtml();
+    if (html) {
+      if (queue) queue.insertAdjacentHTML('beforebegin', html);
+      else main.insertAdjacentHTML('afterbegin', html);
+    }
+  }
+  if (!$('#fd-cod-card', root)) {
+    const html = codCardHtml();
+    if (html) {
+      const grid = $('.fd-home-cards', root);
+      if (grid) grid.insertAdjacentHTML('beforeend', html);
+      else if (queue) queue.insertAdjacentHTML('afterend', html);
+      else main.insertAdjacentHTML('beforeend', html);
+    }
+  }
+}
+
+function searchResetHtml(kind) {
+  return '<p style="text-align:center;padding:0 0 24px">' +
+    '<button type="button" class="fd-btn-dark" data-search-reset="' + kind + '">' +
+    esc(t('resetFilters')) + '</button></p>';
 }
 function hydrateOrders(root) {
   const d = db();
@@ -612,8 +1229,17 @@ function hydrateOrders(root) {
       tabs[0].parentElement.appendChild(c); tabs.push(c);
     });
     tabs[0].parentElement.style.overflowX = 'auto';
+    tabs[0].parentElement.style.flexWrap = 'nowrap';
+    tabs[0].parentElement.style.display = 'flex';
+  }
+  if (tabs[0] && tabs[0].parentElement) {
+    tabs[0].parentElement.style.display = 'flex';
+    tabs[0].parentElement.style.flexWrap = 'nowrap';
+    tabs[0].parentElement.style.overflowX = 'auto';
+    tabs[0].parentElement.style.scrollbarWidth = 'none';
   }
   tabs.forEach(b => {
+    b.style.flex = '0 0 auto'; b.style.whiteSpace = 'nowrap';
     const st = { 'পেন্ডিং':'pending', 'কনফার্মড':'confirmed', 'শিপড':'shipped', 'ডেলিভার্ড':'delivered', 'বাতিল':'cancelled' }[b.textContent.trim()];
     b.dataset.orderTab = st;
     const on = ui.orderTab === st;
@@ -628,26 +1254,41 @@ function hydrateOrders(root) {
   const proto = ($$('a[href="#/order-detail"]', root)[0] || panel.firstElementChild);
   if (!proto) return;
   const protoClone = proto.cloneNode(true);
-  let list = scopedOrders().filter(o => o.status === ui.orderTab).sort((a,b) => (a.minsAgo||0) - (b.minsAgo||0));
+  let list = orderViewFilter(scopedOrders().filter(o => o.status === ui.orderTab))
+    .sort((a,b) => orderMins(a) - orderMins(b) || String(b.id).localeCompare(String(a.id)));
   if (ui.orderQuery) {
-    const q = ui.orderQuery.toLowerCase(), qd = q.replace(/[^0-9]/g, '');
+    const q = ui.orderQuery.toLowerCase(), qd = enDigits(q).replace(/[^0-9]/g, '');
     list = scopedOrders().filter(o => o.customer.toLowerCase().includes(q) ||
-      o.id.toLowerCase().includes(q) ||
+      o.id.toLowerCase().includes(q) || (o.district || '').toLowerCase().includes(q) ||
+      o.items.some(it => it.name.toLowerCase().includes(q)) ||
       (qd && o.phone.replace(/[^0-9]/g, '').includes(qd)));
+    list = orderViewFilter(list).sort((a,b) => orderMins(a) - orderMins(b) || String(b.id).localeCompare(String(a.id)));
   }
+  if (sub) sub.textContent = S.lang === 'en'
+    ? 'Showing ' + list.length + (list.length === 1 ? ' order' : ' orders')
+    : 'দেখানো হচ্ছে ' + bnDigits(list.length) + 'টি অর্ডার';
   panel.innerHTML = '';
   if (!list.length) {
     panel.innerHTML = '<p class="font-body text-body-md text-light-on-surface-variant text-center py-gutter-xl">' +
-      esc(ui.orderQuery ? t('noResults') : t('noOrders')) + '</p>';
+      esc(ui.orderQuery ? t('noResults') : t('noOrders')) + '</p>' +
+      (ui.orderQuery ? searchResetHtml('orders') : '');
   }
   list.forEach(o => {
     const c = protoClone.cloneNode(true);
     c.href = '#/order-detail/' + encodeURIComponent(o.id);
+    if (ui.bulkMode && role() !== 'viewer') {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.className = 'fd-bulk-check';
+      cb.dataset.bulkCheck = o.id;
+      cb.checked = !!ui.selectedOrders[o.id];
+      cb.setAttribute('aria-label', L('অর্ডার বাছুন ','Select order ') + o.id);
+      c.insertBefore(cb, c.firstChild);
+    }
     const spans = $$('span', c).filter(e => e.children.length === 0);
     if (spans[0]) spans[0].textContent = o.customer;
     if (spans[1]) spans[1].textContent = money(orderTotal(o).total);
     if (spans[2]) spans[2].textContent = maskPhone(o.phone);
-    if (spans[3]) spans[3].textContent = ago(o.minsAgo);
+    if (spans[3]) spans[3].textContent = ago(orderMins(o));
     panel.appendChild(c);
   });
   if (!$('#fd-order-search', root) && tabs[0]) {
@@ -667,18 +1308,85 @@ function hydrateOrders(root) {
       }, 220);
     });
   }
+  if (!$('#fd-orders-tools', root)) {
+    const anchor = $('#fd-order-search', root);
+    const host = anchor ? anchor.closest('div') : tabs[0] && tabs[0].parentElement;
+    if (host && host.parentElement)
+      host.insertAdjacentHTML('beforebegin', ordersToolsHtml());
+  }
 }
-function hydrateOrderDetail(root) {
-  const o = db().orders.find(x => x.id === route.param) || scopedOrders()[0];
-  if (!o) return;
+
+/* ---------- print invoice (order detail) ---------- */
+function invoiceHtml(o) {
   const tot = orderTotal(o);
+  const rows = o.items.map(it =>
+    '<tr><td>' + esc(it.name) + (it.variant ? ' (' + esc(it.variant) + ')' : '') +
+    '</td><td style="text-align:center">' + num(it.qty) + '</td><td style="text-align:right">' +
+    esc(money(it.price)) + '</td><td style="text-align:right">' +
+    esc(money(numOf(it.price) * numOf(it.qty))) + '</td></tr>').join('');
+  return '<div class="fd-invoice-head"><b>' + esc(db().shop.name) + '</b>' +
+    '<span>Fluctuate Dashboard</span></div>' +
+    '<h1>' + esc(L('ইনভয়েস','Invoice')) + ' #' + esc(o.id) + '</h1>' +
+    '<p>' + esc((S.lang === 'en' ? 'Today ' : 'আজ ') + realDateText()) +
+    ' • ' + esc(statusLabel(o.status)) + '</p>' +
+    '<p><b>' + esc(o.customer) + '</b><br>' + esc(maskPhone(o.phone)) + '<br>' +
+    esc(maskPhone([o.address, o.district].filter(Boolean).join(', '))) + '</p>' +
+    '<table><thead><tr><th>' + esc(L('পণ্য','Product')) + '</th><th>' +
+    esc(L('পরিমাণ','Qty')) + '</th><th style="text-align:right">' +
+    esc(L('দাম','Price')) + '</th><th style="text-align:right">' +
+    esc(L('মোট','Total')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<p class="fd-invoice-tot">' + esc(L('সাবটোটাল','Subtotal')) + ': ' +
+    esc(money(tot.sub)) + '<br>' + esc(L('ডেলিভারি চার্জ','Delivery')) + ': ' +
+    esc(money(o.delivery)) + '<br><b>' + esc(L('সর্বমোট (COD)','Grand total (COD)')) +
+    ': ' + esc(money(tot.total)) + '</b></p>' +
+    '<p class="fd-invoice-foot">' +
+    esc(L('ধন্যবাদ! পণ্য হাতে পেয়ে টাকা পরিশোধ করুন।',
+          'Thank you! Please pay on delivery.')) + '</p>';
+}
+function printInvoice() {
+  const o = db().orders.find(x => x.id === route.param);
+  if (!o) return;
+  let sec = $('#fd-invoice');
+  if (!sec) {
+    sec = document.createElement('section');
+    sec.id = 'fd-invoice';
+    document.body.appendChild(sec);
+  }
+  sec.innerHTML = invoiceHtml(o);
+  document.body.classList.add('fd-printing-invoice');
+  const done = () => document.body.classList.remove('fd-printing-invoice');
+  window.addEventListener('afterprint', done, { once:true });
+  window.print();
+  setTimeout(done, 1000);
+}
+
+function hydrateOrderDetail(root) {
+  const o = db().orders.find(x => x.id === route.param);
+  if (!o) {
+    const main = $('main', root) || root.firstElementChild;
+    if (main) main.innerHTML = emptyHtml(L('এই অর্ডারটি পাওয়া যায়নি', 'Order not found')) +
+      '<a href="#/orders" class="fd-btn-main" style="display:block;text-align:center;margin-top:12px">' +
+      esc(t('orders')) + '</a>';
+    return;
+  }
+  const tot = orderTotal(o);
+  /* item photo: canonical seed image / product image, never the
+     Stitch sample panjabi left in the markup */
+  const firstItem = o.items && o.items[0];
+  const firstProd = firstItem ? prodById(firstItem.pid) : null;
+  const itemImg = (S.mode === 'demo' && firstItem && canonImg(firstItem.pid)) ||
+    (firstProd && firstProd.img) || null;
+  if (itemImg) $$('img', root).forEach(im => {
+    if ((im.getAttribute('src') || '').includes('fs-logo')) return;
+    im.src = itemImg; im.alt = firstItem.name;
+  });
   replaceText(root, 'সাবিনা ইয়াসমিন', o.customer);
   replaceText(root, 'সাবিনা ইয়াসমিন', o.customer);
   $$('*', root).forEach(e => {
     if (e.children.length) return;
     const tx = e.textContent.trim();
     if (/^01711-234567$/.test(tx)) e.textContent = maskPhone(o.phone);
-    if ((tx.includes('উত্তরা') || tx.includes('ধানমন্ডি')) && tx.length < 80) e.textContent = maskPhone(o.address + ', ' + o.district);
+    if ((tx.includes('উত্তরা') || tx.includes('ধানমন্ডি')) && tx.length < 80) e.textContent = maskPhone([o.address, o.district].filter(Boolean).join(', '));
     if (tx.includes('প্রিমিয়াম কটন পাঞ্জাবি') && o.items[0]) e.textContent = o.items[0].name;
     if (tx === '৳1,350' && o.items[0]) e.textContent = money(o.items[0].price);
     if (tx === '৳100') e.textContent = money(o.delivery);
@@ -692,12 +1400,14 @@ function hydrateOrderDetail(root) {
       if (o.status !== 'pending') b.style.display = 'none';
     }
     else if (tx.includes('শিপ করুন')) b.dataset.orderAction = 'shipped';
+    else if (tx.includes('ডেলিভার্ড করুন') || tx.includes('ডেলিভারি সম্পন্ন'))
+      b.dataset.orderAction = 'delivered';
     else if (tx.includes('SMS')) b.dataset.orderAction = 'sms';
     else if (tx.includes('কল')) b.dataset.orderAction = 'call';
     else if (tx.includes('বাতিল')) b.dataset.orderAction = 'cancelled';
   });
   const statusEl = $$('*', root).find(e => e.children.length === 0 &&
-    ['পেন্ডিং','কনফার্মড','শিপড'].includes(e.textContent.trim()));
+    ['পেন্ডিং','কনফার্মড','শিপড','ডেলিভার্ড','বাতিল'].includes(e.textContent.trim()));
   if (statusEl) statusEl.textContent = statusLabel(o.status);
   let smsSeen = 0;
   leafEls(root).forEach(e => {
@@ -709,6 +1419,102 @@ function hydrateOrderDetail(root) {
   if (smsSeen) $$('button, a', root).forEach(b => {
     if (b.textContent.includes('কনফার্মেশন SMS পাঠান')) b.style.display = 'none';
   });
+  /* real item line: quantity from the order, no fabricated size/time */
+  leafEls(root).forEach(e => {
+    const tx = e.textContent.trim();
+    if (/সাইজ:\s*L/.test(tx) && o.items[0])
+      e.textContent = (o.items[0].variant ? o.items[0].variant + ' • ' : '') +
+        num(o.items[0].qty) + L('টি', ' pc');
+    if (/^১১:২২ AM$|^11:22 AM$/.test(tx)) e.textContent = ago(orderMins(o));
+    if (/আজ, সকাল ১১:২০|আজ, সকাল ১১:২২/.test(tx))
+      e.textContent = ago(orderMins(o));
+    if (tx.includes('কনফার্মেশন SMS পাঠানো হয়েছে') && o.status === 'pending')
+      e.textContent = L('কনফার্মেশন বাকি', 'Confirmation pending');
+  });
+  /* contact row: real call / WhatsApp / copy — never the Stitch sample
+     number; viewer role gets no usable number at all */
+  $$('a[href^="tel:"]', root).forEach(a => {
+    if (role() === 'viewer') { a.removeAttribute('href'); a.dataset.noPermission = '1'; }
+    else a.href = 'tel:' + o.phone.replace(/[^0-9+]/g, '');
+  });
+  if (!$('#fd-contact-row', root)) {
+    const main = $('main', root);
+    const row = document.createElement('div');
+    row.id = 'fd-contact-row'; row.className = 'fd-contact-row';
+    if (role() === 'viewer') {
+      row.innerHTML = '<span class="fd-contact-note">' +
+        esc(L('ভিউয়ার রোলে নম্বর দেখা যায় না', 'Number hidden for viewer role')) + '</span>';
+    } else {
+      const intl = '880' + o.phone.replace(/[^0-9]/g, '').replace(/^0/, '');
+      row.innerHTML =
+        '<a class="fd-btn-dark" href="tel:' + esc(o.phone.replace(/[^0-9+]/g, '')) + '">' +
+          esc(L('কল করুন', 'Call')) + '</a>' +
+        '<a class="fd-btn-dark fd-wa" target="_blank" rel="noopener" href="https://wa.me/' +
+          esc(intl) + '">' + esc(L('হোয়াটসঅ্যাপ', 'WhatsApp')) + '</a>' +
+        '<button type="button" class="fd-btn-dark" data-copy-phone="' + esc(o.phone) + '">' +
+          esc(L('নম্বর কপি', 'Copy number')) + '</button>';
+    }
+    row.insertAdjacentHTML('beforeend',
+      '<button type="button" class="fd-btn-dark" data-print-invoice="1">' +
+      esc(L('ইনভয়েস প্রিন্ট','Print invoice')) + '</button>');
+    /* Stitch detail screen has no cancel button: add one (flow-guarded) */
+    if (role() !== 'viewer' && o.status === 'shipped' &&
+        !$$('[data-order-action="delivered"]', root).length)
+      row.insertAdjacentHTML('beforeend',
+        '<button type="button" class="fd-btn-main" data-order-action="delivered" ' +
+        'style="width:auto;padding:10px 18px">' +
+        esc(L('ডেলিভার্ড করুন','Mark delivered')) + '</button>');
+    if (role() !== 'viewer' && ['pending','confirmed'].includes(o.status) &&
+        !$$('[data-order-action="cancelled"]', root).length)
+      row.insertAdjacentHTML('beforeend',
+        '<button type="button" class="fd-btn-dark fd-cancel-btn" data-order-action="cancelled">' +
+        esc(L('অর্ডার বাতিল','Cancel order')) + '</button>');
+    if (main) main.insertBefore(row, main.firstChild);
+  }
+  /* viewer is read-only: no status-changing buttons at all */
+  if (role() === 'viewer') $$('[data-order-action]', root).forEach(b => {
+    if (['confirmed','shipped','delivered','cancelled'].includes(b.dataset.orderAction))
+      b.style.display = 'none';
+  });
+  /* courier timeline only once a shipment really exists */
+  const shipment = (c3().shipments || []).find(sh => sh.orderId === o.id);
+  leafEls(root).forEach(e => {
+    if (!e.textContent.includes('ট্র্যাকিং') || !e.textContent.includes('কুরি')) return;
+    let box = e;
+    while (box.parentElement && box.parentElement.tagName !== 'MAIN' &&
+           box.parentElement.textContent.trim().length < 400) box = box.parentElement;
+    if (!shipment && !['shipped','delivered'].includes(o.status))
+      box.style.display = 'none';
+    else if (shipment) {
+      const courierEl = leafEls(box).find(x =>
+        ['Steadfast','Pathao','RedX'].includes(x.textContent.trim()));
+      if (courierEl) courierEl.textContent = shipment.courier + ' • ' + shipment.tracking;
+      /* stage captions must match the real shipment stage */
+      const stage = numOf(shipment.stage);
+      leafEls(box).forEach(x => {
+        const tx = x.textContent.trim();
+        if (tx === 'অপেক্ষমাণ' && stage >= 1) x.textContent = L('সম্পন্ন','Done');
+        if (tx === 'বাকি আছে' && stage >= 2)
+          x.textContent = stage >= 3 ? L('ডেলিভার্ড','Delivered')
+            : L('কুরিয়ারের কাছে আছে','With courier');
+      });
+    }
+  });
+  /* multi-item orders: full item list (Stitch card shows only item 1) */
+  if (o.items.length > 1 && !$('#fd-order-items', root)) {
+    const main = $('main', root);
+    if (main) main.insertAdjacentHTML('beforeend',
+      '<section id="fd-order-items" class="fd-card flex flex-col gap-gutter-sm">' +
+      '<h2 class="font-title text-title-lg">' + esc(L('সব পণ্য','All items')) + '</h2>' +
+      o.items.map(it => '<p class="flex items-center justify-between">' +
+        '<span>' + esc(it.name) + ' × ' + num(it.qty) + '</span><b>' +
+        esc(money(numOf(it.price) * numOf(it.qty))) + '</b></p>').join('') +
+      '<p class="flex items-center justify-between"><span>' +
+      esc(L('ডেলিভারি চার্জ','Delivery')) + '</span><b>' + esc(money(o.delivery)) +
+      '</b></p><p class="flex items-center justify-between"><span><b>' +
+      esc(L('মোট পরিমাণ','Total')) + '</b></span><b>' + esc(money(tot.total)) +
+      '</b></p></section>');
+  }
   root.dataset.orderId = o.id;
   const actBtn = $$('[data-order-action]', root)[0];
   if (actBtn) { const bar = actBtn.closest('div'); if (bar) bar.classList.add('fd-order-actions'); }
@@ -729,15 +1535,19 @@ function hydrateProducts(root) {
   let list = db().products.slice();
   if (ui.productQuery) list = list.filter(p =>
     p.name.toLowerCase().includes(ui.productQuery.toLowerCase()));
+  if (sub) sub.textContent = S.lang === 'en'
+    ? list.length + ' products active'
+    : 'মোট ' + bnDigits(list.length) + 'টি পণ্য সক্রিয়';
   if (!list.length) wrap.insertAdjacentHTML('beforeend',
     '<p class="font-body text-body-md text-light-on-surface-variant text-center py-gutter-xl">' +
-    esc(t('noProducts')) + '</p>');
+    esc(ui.productQuery ? t('noResults') : t('noProducts')) + '</p>' +
+    (ui.productQuery ? searchResetHtml('products') : ''));
   list.forEach((p, idx) => {
     const c = proto.cloneNode(true);
     c.style.cursor = 'pointer';
     c.dataset.productId = p.id;
     const h = $('h2', c); if (h) h.textContent = p.name;
-    const img = $('img', c); if (img) { img.alt = p.name; img.src = p.img || ('assets/img/stitch/' + ['32bf5973513e.jpg','384e5a51d592.jpg','56bc1261f316.jpg','6d9da4c8ca81.jpg','7b15af56633b.jpg','a4c825819b4b.jpg','aefaa250a743.jpg','e5cd89f51a81.jpg'][idx % 8]); }
+    const img = $('img', c); if (img) { img.alt = p.name; img.src = p.img || 'assets/img/stitch/7b15af56633b.jpg'; }
     const spans = $$('span', c).filter(e => e.children.length === 0);
     const price = spans.find(e => e.textContent.trim().startsWith('৳'));
     if (price) price.textContent = money(effPrice(p)) +
@@ -769,9 +1579,17 @@ function hydrateProducts(root) {
 }
 function hydrateNotifications(root) {
   const chips = $$('button', root).filter(b =>
-    ['সব','অর্ডার','মেসেজ','সিস্টেম'].includes(b.textContent.trim()));
-  chips.forEach(b => b.dataset.notifFilter =
-    { 'সব':'all','অর্ডার':'order','মেসেজ':'message','সিস্টেম':'system' }[b.textContent.trim()]);
+    ['সব','অর্ডার','মেসেজ','সিস্টেম','All','Orders','Messages','System'].includes(b.textContent.trim()));
+  const NF = { 'সব':'all','অর্ডার':'order','মেসেজ':'message','সিস্টেম':'system',
+               'All':'all','Orders':'order','Messages':'message','System':'system' };
+  chips.forEach(b => { b.dataset.notifFilter = NF[b.textContent.trim()];
+    const on = (ui.notifFilter || 'all') === b.dataset.notifFilter;
+    b.classList.toggle('fd-notif-chip-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.style.setProperty('background', on ? '#0A0A0A' : (S.theme==='dark'?'#1E1E22':'#FFFFFF'), 'important');
+    b.style.setProperty('color', on ? '#FFD500' : (S.theme==='dark'?'#FAFAFA':'#0A0A0A'), 'important');
+    b.style.borderColor = on ? '#0A0A0A' : '';
+    b.style.fontWeight = on ? '700' : ''; });
   const markAll = $$('button, a', root).find(b => b.textContent.includes('সব পঠিত'));
   if (markAll) markAll.dataset.markAll = '1';
   const unreadEl = $$('*', root).find(e => e.children.length === 0 &&
@@ -845,6 +1663,13 @@ function hydrateLogin(root) {
   if (ui.loginTab === 'staff') {
     const h = $$('h2', root)[0];
     if (h) h.textContent = t('staffLoginTitle');
+    if (form && !$('#fd-staff-demo-note', root)) {
+      const note = document.createElement('p');
+      note.id = 'fd-staff-demo-note'; note.className = 'fd-demo-eyebrow';
+      note.textContent = L('ডেমো স্টাফ: STF-01 / STF-02 / STF-03, পাসওয়ার্ড demo1234',
+        'Demo staff: STF-01 / STF-02 / STF-03, password demo1234');
+      form.appendChild(note);
+    }
   }
   /* demo entry + eyebrow note (existing feature, Stitch-styled) */
   if (form && !$('#fd-demo-btn', root)) {
@@ -922,35 +1747,47 @@ function hydrateDesktop(root) {
   bodies.forEach(tb => {
     const sample = tb.textContent;
     if (sample.includes('#FL-')) {
-      const tab = ui.desktopOrderTab || 'all';
-      const rows = d.orders.filter(o => tab === 'all' || o.status === tab);
+      const rows = orderViewFilter(scopedOrders()).slice().sort((a,b) => orderMins(a) - orderMins(b) || String(b.id).localeCompare(String(a.id)));
+      /* Filter baked into the row itself: queue-card / tab state must
+         hold even before postFix search wiring runs (persisted
+         browsers, slow paint). Search text overrides the tab, same
+         rule applyDeskQuery uses. */
+      const deskTab = ui.desktopOrderTab || 'all';
+      const deskQ = (ui.desktopOrderQuery || '').trim().toLowerCase();
+      const rowVisible = o => route.name !== 'orders' || deskQ ||
+        deskTab === 'all' || o.status === deskTab;
       tb.innerHTML = rows.length ? rows.map(o =>
-        '<tr class="border-b border-light-outline-variant"><td class="py-3 px-4 font-bold">#' + esc(o.id) +
-        '</td><td class="py-3 px-4">' + esc(o.customer) + '</td><td class="py-3 px-4">' + esc(o.phone) +
+        '<tr class="border-b border-light-outline-variant" data-status="' + esc(o.status) + '"' +
+        (rowVisible(o) ? '' : ' style="display:none"') + '><td class="py-3 px-4 font-bold">' +
+        (ui.bulkMode && role() !== 'viewer'
+          ? '<input type="checkbox" class="fd-bulk-check" data-bulk-check="' + esc(o.id) + '"' +
+            (ui.selectedOrders[o.id] ? ' checked' : '') + ' aria-label="' +
+            esc(L('অর্ডার বাছুন ','Select order ')) + esc(o.id) + '"> '
+          : '') + '#' + esc(o.id) +
+        '</td><td class="py-3 px-4">' + esc(o.customer) + '</td><td class="py-3 px-4">' + esc(maskPhone(o.phone)) +
         '</td><td class="py-3 px-4">' + esc(o.items.map(i => i.name).join(', ')) +
         '</td><td class="py-3 px-4 font-bold">' + money(orderTotal(o).total) +
-        '</td><td class="py-3 px-4">' + esc(ago(o.minsAgo || 0)) +
+        '</td><td class="py-3 px-4">' + esc(ago(orderMins(o))) +
         '</td><td class="py-3 px-4">' + esc(statusLabel(o.status)) + '</td></tr>').join('')
         : '<tr><td colspan="7" class="py-6 px-4 text-center">' + esc(t('noOrders')) + '</td></tr>';
     } else if (sample.includes('PRD-')) {
-      tb.innerHTML = d.products.length ? d.products.map((pr, i) =>
+      tb.innerHTML = d.products.length ? d.products.map(pr =>
         '<tr class="border-b border-light-outline-variant' + (pr.stock <= 5 ? ' fd-low-row' : '') + '"><td class="py-3 px-4 font-bold"><span class="fd-prod-cell">' +
-        ('<img src="' + esc(pr.img || ('assets/img/stitch/' + ['32bf5973513e.jpg','384e5a51d592.jpg','56bc1261f316.jpg','6d9da4c8ca81.jpg','7b15af56633b.jpg','a4c825819b4b.jpg','aefaa250a743.jpg','e5cd89f51a81.jpg'][i % 8])) + '" alt="' + esc(pr.name) + '" class="fd-thumb">') +
-        esc(pr.name) + '</span></td><td class="py-3 px-4">' + esc(pr.sku || ('SKU-' + String(i + 1).padStart(3, '0'))) + '</td><td class="py-3 px-4">' +
+        ('<img src="' + esc(pr.img || 'assets/img/stitch/7b15af56633b.jpg') + '" alt="' + esc(pr.name) + '" class="fd-thumb">') +
+        esc(pr.name) + '</span></td><td class="py-3 px-4">' + esc(pr.sku || '—') + '</td><td class="py-3 px-4">' +
         money(effPrice(pr)) + '</td><td class="py-3 px-4">' + num(pr.stock) +
         (pr.stock <= 5 ? ' <span class="fd-low-badge">' + esc(pr.stock === 0 ? t('stockOut','স্টক শেষ') : t('lowStock')) + '</span>' : '') + '</td>' +
         '<td class="py-3 px-4 text-right"><a class="fd-edit-link" href="#/product-edit/' + esc(pr.id) + '">' + esc(L('এডিট','Edit')) + '</a></td></tr>').join('')
         : '<tr><td colspan="5" class="py-6 px-4 text-center">' + esc(t('noProducts')) + '</td></tr>';
     }
   });
-  const sales = d.orders.filter(o => !['pending','cancelled'].includes(o.status))
-    .reduce((a, o) => a + orderTotal(o).total, 0);
-  const pend = d.orders.filter(o => o.status === 'pending').length;
+  const sales = syncTodaySales();
+  const pend = scopedOrders().filter(o => o.status === 'pending').length;
   leafEls(root).filter(e => /^(৳48,250|36|12|8|৳11,560|9|4)$/.test(e.textContent.trim()))
     .forEach(e => {
       const v = e.textContent.trim();
       if (v.startsWith('৳')) e.textContent = money(sales);
-      else if (['36','9'].includes(v)) e.textContent = num(d.orders.length);
+      else if (['36','9'].includes(v)) e.textContent = num(scopedOrders().length);
       else e.textContent = num(pend);
     });
   leafEls(root).forEach(e => {
@@ -990,9 +1827,12 @@ function hydrateGeneric(root) {
       if (e.textContent.trim() === 'সংযুক্ত') e.textContent = 'সংযুক্ত নয়';
     });
   leafEls(root).forEach(e => {
-    if (e.textContent.includes('তানভীর হাসান')) e.textContent = e.textContent.replace('তানভীর হাসান', identity().name);
+    /* identity placeholders only — never inbox thread names / sheet names */
+    if (!['inbox','chat'].includes(route.name) && e.textContent.includes('তানভীর হাসান'))
+      e.textContent = e.textContent.replace('তানভীর হাসান', identity().name);
     if (e.textContent.includes('SHOP-4021')) e.textContent = e.textContent.replace('SHOP-4021', identity().shopId || '—');
-    if (e.textContent.includes('আরোহী ফ্যাশন')) e.textContent = e.textContent.replace('আরোহী ফ্যাশন', identity().shop);
+    if (route.name !== 'sheets' && e.textContent.includes('আরোহী ফ্যাশন'))
+      e.textContent = e.textContent.replace('আরোহী ফ্যাশন', identity().shop);
   });
   /* rewrite raw-screen links to real routes; drop embedded duplicate navs */
   $$('a[href^="#/screen/"]', root).forEach(a => {
@@ -1028,12 +1868,24 @@ function hydrateGeneric(root) {
     };
     wrap.appendChild(eye);
   });
+  /* leftover Stitch sample tel: links must never dial a sample number */
+  $$('a[href^="tel:"]', root).forEach(a => {
+    const num = a.getAttribute('href').slice(4).replace(/[^0-9]/g, '');
+    const known = db().orders.some(o => o.phone.replace(/[^0-9]/g, '') === num) ||
+      c3().threads.some(th => th.phone.replace(/[^0-9]/g, '') === num) ||
+      c3().incomplete.some(x => x.phone.replace(/[^0-9]/g, '') === num);
+    if (known) return;
+    const card = a.closest('a,article,div');
+    const ord = scopedOrders().find(o => card && card.textContent.includes(o.customer));
+    if (ord && role() !== 'viewer') a.href = 'tel:' + ord.phone.replace(/[^0-9+]/g, '');
+    else { a.removeAttribute('href'); a.dataset.noPermission = '1'; }
+  });
   /* viewer: mask phones everywhere */
   if (role() === 'viewer') {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const n = walker.currentNode;
-      if (/01[0-9]{3}-[0-9]{6}/.test(n.nodeValue)) n.nodeValue = maskPhone(n.nodeValue);
+      if (/01[3-9][0-9]{2}-?[0-9]{6}/.test(n.nodeValue)) n.nodeValue = maskPhone(n.nodeValue);
     }
   }
 }
@@ -1184,6 +2036,15 @@ function headerChrome(root) {
     slot.innerHTML = '<span class="fd-demo-badge">' + esc(L('ডেমো', 'DEMO')) + '</span>';
   actions.appendChild(slot);
   const wantBellProfile = HDR_MAIN.includes(route.name) && role() !== 'admin';
+  const wantSearch = role() !== 'admin';
+  if (wantSearch) {
+    const searchBtn = document.createElement('button');
+    searchBtn.type = 'button'; searchBtn.className = 'fd-hdr-bell fd-hdr-search';
+    searchBtn.dataset.globalSearch = '1';
+    searchBtn.setAttribute('aria-label', L('খুঁজুন', 'Search'));
+    searchBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:22px">search</span>';
+    actions.appendChild(searchBtn);
+  }
   if (bell || wantBellProfile) {
     if (!bell) {
       bell = document.createElement('a');
@@ -1228,7 +2089,7 @@ function hydrateFreeHome(root) {
   });
   replaceText(root, 'আরোহী ফ্যাশন', d.shop.name);
   setLeafContaining(root, '১২টি', num(orders.length) + L('টি', ''));
-  setLeafContaining(root, '৪২ / ৬০', num(orders.length) + ' / ' + num(60));
+  setLeafContaining(root, '৪২ / ৬০', num(ordersThisMonth()) + ' / ' + num(60));
   setLeafContaining(root, '১১ / ১৫', num(d.products.length) + ' / ' + num(15));
   const bars = $$('div[style*="width"]', root);
   if (bars[0]) bars[0].style.width = Math.min(100, orders.length / 60 * 100) + '%';
@@ -1294,7 +2155,7 @@ function hydrateStaffHome(root) {
       const spans = $$('span', c).filter(e => e.children.length === 0 &&
         !e.classList.contains('material-symbols-outlined'));
       if (spans[0]) spans[0].textContent = o.customer;
-      if (spans[1]) spans[1].textContent = maskPhone(o.phone) + ' • ' + ago(o.minsAgo);
+      if (spans[1]) spans[1].textContent = maskPhone(o.phone) + ' • ' + ago(orderMins(o));
       if (spans[2]) spans[2].textContent = money(orderTotal(o).total);
       if (spans[3]) spans[3].textContent = statusLabel(o.status);
       wrap.appendChild(c);
@@ -1309,20 +2170,24 @@ function hydrateStaffHome(root) {
 }
 
 /* ---------- menu (profile) + feature list ---------- */
-const MENU_ITEMS = [
-  ['customers','group','customers'], ['reports','monitoring','reports'],
-  ['inbox','forum','inbox'], ['automation','smart_toy','automation'],
-  ['automation-log','history','autoLog'], ['courier','local_shipping','courier'],
-  ['shipments','package_2','shipments'], ['coupons','local_offer','coupons'],
-  ['incomplete','shopping_cart_checkout','incomplete'],
-  ['delivery-settings','delivery_dining','deliverySettings'],
-  ['staff','badge','staff'], ['visitors','visibility','visitors'],
-  ['sheets','table_chart','sheets'], ['site-health','health_and_safety','siteHealth'],
-  ['ai-chat','auto_awesome','aiChat'], ['mcp-add','extension','mcpAdd'],
-  ['plans','payments','plansTitle'],
-  ['subscription','receipt_long','subscriptionTitle'],
-  ['notif-control','notifications_active','notifControl'],
-  ['settings','settings','settings'], ['help','info','helpFaq']
+const MENU_GROUPS = [
+  [['বিক্রি','Sales'], [
+    ['customers','group','customers'], ['reports','monitoring','reports'],
+    ['coupons','local_offer','coupons'],
+    ['incomplete','shopping_cart_checkout','incomplete'] ]],
+  [['ডেলিভারি','Delivery'], [
+    ['courier','local_shipping','courier'], ['shipments','package_2','shipments'],
+    ['delivery-settings','delivery_dining','deliverySettings'] ]],
+  [['বাড়ান','Grow'], [
+    ['inbox','forum','inbox'], ['automation','smart_toy','automation'],
+    ['automation-log','history','autoLog'], ['visitors','visibility','visitors'],
+    ['sheets','table_chart','sheets'], ['site-health','health_and_safety','siteHealth'],
+    ['ai-chat','auto_awesome','aiChat'], ['mcp-add','extension','mcpAdd'] ]],
+  [['দোকান','Shop'], [
+    ['staff','badge','staff'], ['plans','payments','plansTitle'],
+    ['subscription','receipt_long','subscriptionTitle'],
+    ['notif-control','notifications_active','notifControl'],
+    ['settings','settings','settings'], ['help','info','helpFaq'] ]]
 ];
 function hydrateMenu(root) {
   const idn = identity();
@@ -1355,17 +2220,23 @@ function hydrateMenu(root) {
   list.id = 'fd-menu-list';
   list.className = 'flex flex-col gap-gutter-sm';
   list.style.marginTop = '18px';
-  MENU_ITEMS.forEach(([routeName, icon, key]) => {
-    if (!routeAllowed(routeName)) return;
-    const need = lockedFor(routeName);
-    const label = key ? t(key) : routeName;
+  const h1 = $('header h1', root);
+  if (h1) h1.textContent = t('menu');
+  MENU_GROUPS.forEach(([[bnTitle, enTitle], items]) => {
+    const visible = items.filter(([r]) => routeAllowed(r));
+    if (!visible.length) return;
     list.insertAdjacentHTML('beforeend',
-      '<a class="fd-menu-item" href="#/' + routeName + '" data-menu-item="' + routeName + '">' +
-      '<span class="fd-menu-ico"><span class="material-symbols-outlined">' + icon + '</span></span>' +
-      '<span class="font-title text-title-md" style="flex:1">' + esc(label) + '</span>' +
-      (need ? '<span class="fd-chip lock"><span class="material-symbols-outlined" style="font-size:13px;vertical-align:-2px">lock</span> ' +
-        esc(need) + '</span>' : '') +
-      '<span class="material-symbols-outlined" style="opacity:.45">chevron_right</span></a>');
+      '<h2 class="fd-menu-group">' + esc(L(bnTitle, enTitle)) + '</h2>');
+    visible.forEach(([routeName, icon, key]) => {
+      const need = lockedFor(routeName);
+      list.insertAdjacentHTML('beforeend',
+        '<a class="fd-menu-item" href="#/' + routeName + '" data-menu-item="' + routeName + '">' +
+        '<span class="fd-menu-ico"><span class="material-symbols-outlined">' + icon + '</span></span>' +
+        '<span class="font-title text-title-md" style="flex:1">' + esc(t(key)) + '</span>' +
+        (need ? '<span class="fd-chip lock"><span class="material-symbols-outlined" style="font-size:13px;vertical-align:-2px">lock</span> ' +
+          esc(need) + '</span>' : '') +
+        '<span class="material-symbols-outlined" style="opacity:.45">chevron_right</span></a>');
+    });
   });
   if (S.mode === 'demo') list.insertAdjacentHTML('beforeend', demoNoteHtml());
   main.appendChild(list);
@@ -1419,11 +2290,6 @@ function hydrateProfileEdit(root) {
 }
 
 /* ---------- chunk3 screens: real-state hydration ---------- */
-function cardList(root, items, emptyMsg, renderItem) {
-  const main = $('main', root);
-  if (!main) return null;
-  return main;
-}
 function hydrateCustomers(root) {
   const list = c3().customers.filter(cu =>
     !ui.customerQuery || cu.name.toLowerCase().includes(ui.customerQuery.toLowerCase()) ||
@@ -1457,7 +2323,7 @@ function hydrateCustomers(root) {
   }
   const holder = document.createElement('div');
   holder.className = 'flex flex-col gap-gutter-sm';
-  if (!list.length) holder.innerHTML = emptyHtml(t('noCustomersSub'));
+  if (!list.length) holder.innerHTML = emptyHtml(ui.customerQuery ? t('noResults') : t('noCustomersSub')) + (ui.customerQuery ? searchResetHtml('customers') : '');
   list.forEach(cu => {
     holder.insertAdjacentHTML('beforeend',
       '<button class="fd-menu-item" data-customer-id="' + esc(cu.id) + '" style="text-align:left;width:100%">' +
@@ -1494,6 +2360,7 @@ function showCustomerDetail(root, cu) {
 }
 function hydrateReports(root) {
   replaceText(root, 'আরোহী ফ্যাশন', db().shop.name);
+  syncTodaySales();
   const monthly = ui.reportRange === 'monthly';
   const series = monthly ? c3().sales30 : c3().sales7;
   const total = series.reduce((a, b) => a + numOf(b), 0);
@@ -1517,35 +2384,60 @@ function hydrateReports(root) {
     const cur = series.slice(half).reduce((a, b) => a + numOf(b), 0);
     const pct = prev ? Math.round((cur - prev) / prev * 100) : 0;
     growth.textContent = total
-      ? (monthly ? L('আগের অর্ধেকের চেয়ে ', 'vs first half ') : L('গত সপ্তাহের চেয়ে ', 'vs last week ')) +
+      ? L('আগের অর্ধেকের চেয়ে ', 'vs first half ') +
         (pct >= 0 ? '+' : '') + num(pct) + '%'
       : t('noSalesSub');
   }
-  /* bars from real series (weekly 7 / monthly aggregated 10 buckets) */
+  /* bars from real series (weekly 7 / monthly 10 buckets of 3 days).
+     Fixed plot area with a real baseline: bar bottoms sit ON the
+     baseline, labels live in their own row below it (no floating
+     bars, no clipped labels, no baseline gap). Monthly labels are
+     day ranges ending today, never a bare "28". */
   const chart = $$('div', root).find(e => e.className.includes('h-40'));
   if (chart) {
     const buckets = monthly
       ? Array.from({ length:10 }, (_, i) =>
           series.slice(i * 3, i * 3 + 3).reduce((a, b) => a + numOf(b), 0))
-      : series;
+      : series.slice(-7);
+    const dayNames = S.lang === 'en'
+      ? ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+      : ['রবি','সোম','মঙ্গল','বুধ','বৃহ','শুক্র','শনি'];
     const labels = monthly
-      ? buckets.map((_, i) => num(i * 3 + 1))
-      : (S.lang === 'en' ? ['Sat','Sun','Mon','Tue','Wed','Thu','Fri']
-                         : ['শনি','রবি','সোম','মঙ্গল','বুধ','বৃহ','শুক্র']);
+      ? buckets.map((_, i) => {
+          /* 30-day window ending today: bucket i covers the 3 days
+             ending (9-i)*3 days ago, labelled by real dates */
+          const end = new Date(); end.setDate(end.getDate() - (9 - i) * 3);
+          const start = new Date(end); start.setDate(start.getDate() - 2);
+          const fmt = d => num(d.getDate());
+          return fmt(start) + '–' + fmt(end);
+        })
+      : buckets.map((_, i) => i === buckets.length - 1
+          ? L('আজ','Today')
+          : dayNames[(new Date().getDay() - (buckets.length - 1 - i) + 70) % 7]);
     const max = Math.max(...buckets, 1);
-    chart.innerHTML = buckets.map((v, i) =>
-      '<div class="flex-1 flex flex-col items-center gap-gutter-xs h-full justify-end">' +
-      '<div class="w-full rounded-t-md ' + (i === buckets.length - 1 ? 'bg-brand-yellow' : 'bg-light-surface-container-high') +
-      '" style="height:' + Math.max(4, Math.round(v / max * 100)) + '%" title="' + esc(money(v)) + '"></div>' +
-      '<span class="font-label text-label-sm" style="opacity:.65">' + esc(labels[i]) + '</span></div>').join('');
+    chart.className = chart.className.replace(/h-40/g, ''); chart.style.display='block'; chart.style.width='100%';
+    chart.innerHTML =
+      '<div class="fd-chart-plot">' + buckets.map((v, i) =>
+        '<div class="fd-chart-col"><div class="fd-chart-bar' +
+        (i === buckets.length - 1 ? ' today' : '') +
+        '" style="height:' + (v > 0 ? Math.max(3, Math.round(v / max * 100)) : 0) +
+        '%" title="' + esc(labels[i] + ' • ' + money(v)) + '"></div></div>').join('') +
+      '</div><div class="fd-chart-labels">' + labels.map(l =>
+        '<span>' + esc(l) + '</span>').join('') + '</div>';
   }
   /* top products from real orders */
   const agg = {};
-  db().orders.forEach(o => o.items.forEach(it => {
-    agg[it.name] = agg[it.name] || { qty:0, sum:0 };
-    agg[it.name].qty += numOf(it.qty); agg[it.name].sum += numOf(it.price) * numOf(it.qty);
+  db().orders.filter(o => COUNTED.includes(o.status))
+    .forEach(o => o.items.forEach(it => {
+    const pr = prodById(it.pid);
+    const key = it.pid || it.name;
+    agg[key] = agg[key] || { name:(pr && pr.name) || it.name, qty:0, sum:0 };
+    agg[key].qty += numOf(it.qty); agg[key].sum += numOf(it.price) * numOf(it.qty);
   }));
-  const top = Object.entries(agg).sort((a, b) => b[1].sum - a[1].sum).slice(0, 3);
+  /* best selling = most units first, revenue breaks ties */
+  const top = Object.values(agg)
+    .sort((a, b) => b.qty - a.qty || b.sum - a.sum).slice(0, 3)
+    .map(v => [v.name, v]);
   const topSec = $$('section', root).find(s2 => s2.textContent.includes('সেরা বিক্রিত') ||
     s2.textContent.includes('Top selling'));
   if (topSec) {
@@ -1626,7 +2518,7 @@ function hydrateAutomation(root) {
       c3().autoRules.map(r =>
         '<label class="flex items-center justify-between" style="gap:12px">' +
         '<span class="font-body text-body-md">' + esc(t(RULE_LABEL[r.key] || r.key)) +
-        ' <span class="fd-chip lock">' + esc(r.channel) + '</span></span>' +
+        ' <span class="fd-chip lock">' + esc(channelLabel(r.channel)) + '</span></span>' +
         '<input type="checkbox" data-auto-rule="' + esc(r.id) + '"' + (r.on ? ' checked' : '') +
         ' style="width:22px;height:22px;accent-color:#FFD500"></label>').join('') +
       '<a href="#/automation-log" class="fd-btn-dark" style="text-align:center">' +
@@ -1709,6 +2601,8 @@ function hydrateCourier(root) {
       el.style.cursor = 'pointer';
       el.addEventListener('click', () => {
         ui.courierSel = tx;
+        const cu = c3().couriers.find(x => x.name === tx);
+        if (cu && !cu.on) { cu.on = true; save(); }
         leafEls(root).forEach(e => {
           if (/API$/.test(e.textContent.trim()) && e.textContent.length < 30)
             e.textContent = tx + ' API';
@@ -1778,8 +2672,17 @@ function hydrateCourier(root) {
   if (saveBtn) { saveBtn.dataset.courierSave = '1'; saveBtn.type = 'button'; }
 }
 function hydrateShipments(root) {
+  reconcileShipments();
   const list = c3().shipments;
-  setLeafContaining(root, '১৮টি পার্সেল', num(list.length) + L('টি পার্সেল পথে আছে', ' parcels on the way'));
+  const onWay = list.filter(sh => numOf(sh.stage) < 3).length;
+  const deliveredN = list.filter(sh => numOf(sh.stage) >= 3).length;
+  const subText = num(onWay) + L('টি পার্সেল পথে আছে', ' parcels on the way') +
+    (deliveredN ? ' • ' + num(deliveredN) + L('টি ডেলিভার্ড', ' delivered') : '');
+  const subEl = leafEls(root).find(e =>
+    /পার্সেল|parcels? on the way|18 parcels/i.test(e.textContent) &&
+    e.textContent.trim().length < 80 && !e.closest('main'));
+  if (subEl) subEl.textContent = subText;
+  else setLeafContaining(root, '১৮টি পার্সেল', subText);
   const main = $('main', root);
   if (!main) return;
   main.innerHTML = list.length ? list.map(sh =>
@@ -1824,7 +2727,7 @@ function hydrateInbox(root) {
       esc(th.id) + '" style="margin-bottom:10px">' +
       '<span class="fd-menu-ico"><span class="material-symbols-outlined">chat</span></span>' +
       '<span style="flex:1;min-width:0"><span class="font-title text-title-md">' + esc(th.name) + '</span>' +
-      ' <span class="fd-chip lock">' + esc(th.channel) + '</span><br>' +
+      ' <span class="fd-chip lock">' + esc(channelLabel(th.channel)) + '</span><br>' +
       '<span class="font-body text-body-md" style="opacity:.65">' + esc(last ? last.text : '') + '</span></span>' +
       '<span class="flex flex-col" style="align-items:flex-end;gap:4px">' +
       '<span class="font-body text-body-md" style="opacity:.6">' + esc(ago(th.minsAgo)) + '</span>' +
@@ -1833,7 +2736,8 @@ function hydrateInbox(root) {
   if (S.mode === 'demo') main.insertAdjacentHTML('beforeend', demoNoteHtml());
 }
 function currentThread() {
-  return c3().threads.find(th => th.id === route.param) || c3().threads[0] || null;
+  if (route.param) return c3().threads.find(th => th.id === route.param) || null;
+  return c3().threads[0] || null;
 }
 function hydrateChat(root) {
   const th = currentThread();
@@ -1862,7 +2766,10 @@ function hydrateChat(root) {
     }
     if (/রিপ্লাই উইন্ডো/.test(tx)) e.textContent = '';
   });
-  $$('a[href^="tel:"]', root).forEach(a => { a.href = 'tel:' + th.phone.replace(/[^0-9+]/g, ''); });
+  $$('a[href^="tel:"]', root).forEach(a => {
+    if (role() === 'viewer') { a.removeAttribute('href'); a.dataset.noPermission = '1'; }
+    else a.href = 'tel:' + th.phone.replace(/[^0-9+]/g, '');
+  });
   const sel = $('select', root);
   if (sel) {
     const biz = planRank(curPlan()) >= 3;
@@ -1931,7 +2838,8 @@ function hydrateCoupons(root) {
       esc(t('usedTimes').replace('{a}', num(cp.used)).replace('{b}', num(cp.limit))) + '</span></span>' +
       '<span class="flex items-center" style="gap:8px">' +
       '<span class="fd-chip' + (cp.active ? '' : ' lock') + '">' +
-      esc(cp.active ? L('চালু', 'Active') : L('বন্ধ', 'Off')) + '</span>' +
+      esc(numOf(cp.expiryDays) < 0 ? L('মেয়াদ শেষ','Expired')
+        : cp.active ? L('চালু', 'Active') : L('বন্ধ', 'Off')) + '</span>' +
       '<button data-coupon-toggle="' + esc(cp.id) + '" aria-label="toggle">' +
       '<span class="material-symbols-outlined">' + (cp.active ? 'toggle_on' : 'toggle_off') + '</span></button>' +
       '<button data-coupon-delete="' + esc(cp.id) + '" aria-label="delete">' +
@@ -1953,7 +2861,9 @@ function hydrateIncomplete(root) {
     esc(x.product) + ' • ' + esc(ago(x.minsAgo)) + ' • ' +
     esc(t(x.step === 'payment' ? 'stepPayment' : x.step === 'address' ? 'stepAddress' : 'stepCheckout')) + '</span>' +
     '<span class="flex" style="gap:8px">' +
-    '<a class="fd-btn-dark" href="tel:' + esc(x.phone.replace(/[^0-9+]/g, '')) + '">' + esc(t('call')) + '</a>' +
+    (role() === 'viewer'
+      ? '<button class="fd-btn-dark" data-no-permission="1">' + esc(t('call')) + '</button>'
+      : '<a class="fd-btn-dark" href="tel:' + esc(x.phone.replace(/[^0-9+]/g, '')) + '">' + esc(t('call')) + '</a>') +
     '<button class="fd-btn-dark" data-incomplete-convert="' + esc(x.id) + '">' + esc(t('convertOrder')) + '</button>' +
     '<button class="fd-btn-dark" data-incomplete-dismiss="' + esc(x.id) + '">' + esc(t('dismiss')) + '</button>' +
     '</span></div>').join('')
@@ -1973,6 +2883,13 @@ function hydrateDelivery(root) {
   if (saveBtn) saveBtn.dataset.deliverySave = '1';
 }
 const ROLE_LABEL = { manager:'roleManager', handler:'roleHandler', viewer:'roleViewer' };
+const channelLabel = ch => ({ WhatsApp:'WhatsApp', Messenger:'Messenger',
+  Website:L('ওয়েবসাইট','Website'), SMS:'SMS', App:L('অ্যাপ','App'),
+  Telegram:'Telegram', Email:L('ইমেইল','Email') })[ch] || String(ch || '');
+const methodLabel = mth => ({ bKash:'bKash', Nagad:'Nagad', Bank:L('ব্যাংক','Bank'),
+  bkash:'bKash', nagad:'Nagad', rocket:'Rocket', bank:L('ব্যাংক','Bank'),
+  cash:L('ক্যাশ','Cash'), cod:L('ক্যাশ অন ডেলিভারি','Cash on delivery') })[mth]
+  || String(mth || '');
 function hydrateStaff(root) {
   leafEls(root).forEach(e => {
     if (e.textContent.trim() === 'Business') e.textContent = 'Premium';
@@ -2012,13 +2929,18 @@ function hydrateStaff(root) {
       '<span class="material-symbols-outlined" style="opacity:.45">chevron_right</span></a>').join('')
       : emptyHtml(t('noStaffSub'))) +
     '<p class="font-body text-body-md" style="opacity:.65">' +
-    esc(L('Premium প্ল্যানে সর্বোচ্চ ৫ জন স্টাফ', 'Up to 5 staff on Premium')) +
-    ' • ' + num(db().staff.length) + '/5</p>' + demoNoteHtml();
+    esc(curPlan() === 'Business'
+      ? L('Business প্ল্যানে আনলিমিটেড স্টাফ','Unlimited staff on Business')
+      : L('Premium প্ল্যানে সর্বোচ্চ ৫ জন স্টাফ', 'Up to 5 staff on Premium')) +
+    ' • ' + num(db().staff.length) +
+    (curPlan() === 'Business' ? '' : '/5') + '</p>' + demoNoteHtml();
 }
 function hydrateStaffDetail(root) {
-  const st = db().staff.find(x => x.id === route.param) || db().staff[0];
+  const st = db().staff.find(x => x.id === route.param);
   const main = $('main', root);
-  if (!st) { if (main) main.innerHTML = emptyHtml(t('noStaffSub')); return; }
+  if (!st) { if (main) main.innerHTML = emptyHtml(L('এই স্টাফ পাওয়া যায়নি','Staff not found')) +
+      '<a href="#/staff" class="fd-btn-main" style="display:block;text-align:center;margin-top:12px">' +
+      esc(t('staff')) + '</a>'; return; }
   root.dataset.staffId = st.id;
   leafEls(root).forEach(e => {
     if (e.textContent.trim() === 'Business') e.textContent = 'Premium';
@@ -2083,7 +3005,7 @@ function hydratePlans(root) {
     const on = ui.planCycle === cycles[i];
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     b.style.background = on ? '#0A0A0A' : 'transparent';
-    b.style.color = on ? '#FFD500' : '';
+    b.style.setProperty('color', on ? '#FFD500' : (S.theme==='dark'?'#FAFAFA':'#0A0A0A'), 'important');
   });
   const suffix = ui.planCycle === 'monthly' ? L('/মাস', '/month')
     : ui.planCycle === 'six' ? L('/৬ মাস', '/6 months') : L('/বছর', '/year');
@@ -2250,7 +3172,7 @@ function hydratePayment(root) {
     box.innerHTML = '<h2 class="font-title text-title-lg">' + esc(L('পেমেন্ট ইতিহাস', 'Payment history')) + '</h2>' +
       (pays.length ? pays.map(p =>
         '<div class="fd-card flex items-center justify-between"><span>' + esc(p.plan) +
-        ' • ' + esc(p.method) + ' • TrxID ' + esc(p.trxId) + '</span>' +
+        ' • ' + esc(methodLabel(p.method)) + ' • TrxID ' + esc(p.trxId) + '</span>' +
         '<span class="flex flex-col" style="align-items:flex-end"><b>' + esc(money(p.amount)) + '</b>' +
         '<span class="fd-chip lock">' + esc(p.status === 'pending'
           ? L('যাচাই চলছে', 'Pending') : L('পরিশোধিত', 'Paid')) + '</span></span></div>').join('')
@@ -2273,7 +3195,8 @@ function hydrateSubscription(root) {
     esc(curPlan() === 'Free' ? t('freePlanNote')
       : t('renewIn').replace('{n}', num(sub.renewInDays || 0))) + '</p>' +
     '<p class="font-body text-body-md">' + esc(L('মাসে অর্ডার', 'Orders this month')) + ': <b>' +
-    num(db().orders.length) + (curPlan() === 'Free' ? ' / ' + num(60) : '') + '</b> • ' +
+    num(curPlan() === 'Free' ? ordersThisMonth() : db().orders.length) +
+    (curPlan() === 'Free' ? ' / ' + num(60) : '') + '</b> • ' +
     esc(L('পণ্য', 'Products')) + ': <b>' + num(db().products.length) +
     (curPlan() === 'Free' ? ' / ' + num(15) : '') + '</b></p>' +
     (pending ? '<p class="font-body text-body-md"><b>' + esc(L('যাচাই চলছে', 'Verification pending')) +
@@ -2378,7 +3301,8 @@ function hydrateSheets(root) {
   });
   const boxes = $$('input[type="checkbox"]', root);
   boxes.forEach((b, i) => {
-    b.checked = sh.connected && i < 3;
+    b.checked = sh.connected &&
+      (Array.isArray(sh.opts) ? !!sh.opts[i] : i < 3);
     b.dataset.sheetsOpt = String(i);
   });
   $$('a, button', root).forEach(b => {
@@ -2426,7 +3350,9 @@ function hydrateVisitors(root) {
         ((ui.visitorRange || 'day') === k ? '#000' : 'inherit') + '">' + esc(lab) + '</button>').join('') +
     '</div>' +
     '<section class="fd-card flex flex-col gap-gutter-sm" style="text-align:center">' +
-    '<span class="font-label text-label-lg" style="opacity:.65">' + esc(rangeLabel) + '</span>' +
+    '<span class="font-label text-label-lg" style="opacity:.65">' + esc(rangeLabel) +
+    (['hour','month'].includes(ui.visitorRange || 'day')
+      ? ' (' + esc(L('আনুমানিক','estimated')) + ')' : '') + '</span>' +
     '<p class="font-display text-display-lg-mobile">' + num(rangeCount) + '</p>' +
     '<p class="font-body text-body-md" style="opacity:.7">' +
     esc(t('visitorsWeek')) + ': <b>' + num(v.week) + '</b> • ' +
@@ -2463,7 +3389,7 @@ function hydrateHealth(root) {
 }
 function hydrateHelp(root) {
   $$('button, a', root).forEach(b => {
-    if (b.textContent.includes('expand_more') || b.querySelector('.material-symbols-outlined'))
+    if (b.textContent.includes('expand_more'))
       b.dataset.faqToggle = '1';
     if (b.textContent.includes('সাপোর্টে মেসেজ')) { b.removeAttribute('href'); b.dataset.supportMsg = '1'; }
   });
@@ -2471,16 +3397,32 @@ function hydrateHelp(root) {
   if (main && S.mode === 'demo') main.insertAdjacentHTML('beforeend', demoNoteHtml());
 }
 function hydrateLegal(root) {
-  const key = { privacy:'privacyBody', terms:'termsBody', refund:'refundBody' }[route.param] || 'privacyBody';
+  const titles = { privacy:L('গোপনীয়তা নীতি', 'Privacy Policy'),
+                   terms:L('শর্তাবলী', 'Terms & Conditions'),
+                   refund:L('রিফান্ড নীতি', 'Refund Policy') };
+  const h1 = $('header h1', root);
+  if (h1) h1.textContent = titles[route.param] || titles.privacy;
+  root.classList.add('fd-legal');
   const main = $('main', root);
-  if (main) main.innerHTML = '<section class="fd-card"><p class="font-body text-body-lg" style="line-height:1.8">' +
-    esc(t(key)) + '</p></section>';
+  if (!main) return;
+  if (S.lang === 'en') {
+    const key = { privacy:'privacyBody', terms:'termsBody', refund:'refundBody' }[route.param] || 'privacyBody';
+    main.innerHTML = '<section class="fd-card"><p class="font-body text-body-lg" style="line-height:1.8">' +
+      esc(t(key)) + '</p></section>';
+  }
+  /* Bangla: keep the full Stitch legal content inside the shell */
+  if (S.session && !$('#fd-legal-back', root))
+    main.insertAdjacentHTML('beforeend',
+      '<a id="fd-legal-back" href="#/settings" class="fd-btn-main" ' +
+      'style="display:block;text-align:center;margin-top:16px">' +
+      esc(L('সেটিংসে ফিরুন', 'Back to Settings')) + '</a>');
 }
 /* ---------- admin ---------- */
 function adminClients() { return c3().admin.clients; }
 function hydrateAdmin(root) {
   const clients = adminClients();
-  const revenue = clients.reduce((s, cl) => s + (PLANS[cl.plan] ? PLANS[cl.plan].monthly : 0), 0);
+  const revenue = clients.filter(cl => cl.active)
+    .reduce((s, cl) => s + (PLANS[cl.plan] ? PLANS[cl.plan].monthly : 0), 0);
   leafEls(root).forEach(e => {
     const tx = e.textContent.trim();
     if (tx === '১৪৮' || tx === '148') e.textContent = num(clients.length);
@@ -2568,9 +3510,11 @@ function hydrateAdminCreate(root) {
   if (main && S.mode === 'demo') main.insertAdjacentHTML('beforeend', demoNoteHtml());
 }
 function hydrateAdminClient(root) {
-  const cl = adminClients().find(x => x.id === route.param) || adminClients()[0];
+  const cl = adminClients().find(x => x.id === route.param);
   const main = $('main', root);
-  if (!cl) { if (main) main.innerHTML = emptyHtml(L('কোনো ক্লায়েন্ট নেই', 'No client')); return; }
+  if (!cl) { if (main) main.innerHTML = emptyHtml(L('এই ক্লায়েন্ট পাওয়া যায়নি','Client not found')) +
+      '<a href="#/admin-clients" class="fd-btn-main" style="display:block;text-align:center;margin-top:12px">' +
+      esc(t('clients')) + '</a>'; return; }
   root.dataset.clientId = cl.id;
   leafEls(root).forEach(e => {
     let tx = e.textContent;
@@ -2646,16 +3590,13 @@ function hydrateProductForm(root, editing) {
     return;
   }
   const pub = $$('a, button', root).find(b => /পাবলিশ|Publish|আপডেট সেভ|Update/.test(b.textContent));
-  if (pub && pub.parentElement) {
+  if (pub) {
+    pub.classList.add('fd-publish-btn');
     let bar = pub.parentElement;
-    while (bar.parentElement && bar.parentElement !== root &&
-           getComputedStyle(bar).position !== 'fixed') bar = bar.parentElement;
-    bar.style.bottom = '96px';
-    pub.parentElement.style.position = 'sticky';
-    pub.parentElement.style.bottom = '104px';
-    pub.parentElement.style.zIndex = '30';
-    pub.parentElement.style.background = 'var(--fd-bg, #F7F7F8)';
-    pub.parentElement.style.padding = '10px 0';
+    while (bar && bar !== root && getComputedStyle(bar).position !== 'fixed')
+      bar = bar.parentElement;
+    if (bar && bar !== root) bar.classList.add('fd-publish-bar');
+    else if (pub.parentElement) pub.parentElement.classList.add('fd-publish-bar-inline');
   }
   const p = editing ? prodById(route.param) : null;
   const fields = formFields(root);
@@ -2667,7 +3608,11 @@ function hydrateProductForm(root, editing) {
   if (priceInps[0]) { priceInps[0].id = 'fd-p-price'; priceInps[0].value = p ? p.price : ''; }
   if (priceInps[1]) { priceInps[1].id = 'fd-p-sale'; priceInps[1].value = p && p.salePrice ? p.salePrice : ''; }
   const stockInp = priceInps.find(f => /স্টক|stock/i.test(f.placeholder || '')) || priceInps[2];
-  if (stockInp) { stockInp.id = 'fd-p-stock'; stockInp.value = p ? p.stock : ''; }
+  if (stockInp) { stockInp.id = 'fd-p-stock'; stockInp.value = p ? p.stock : '';
+    stockInp.placeholder = L('যেমন: ২৫', 'e.g. 25'); stockInp.min = '0'; }
+  if (priceInps[0]) { priceInps[0].placeholder = L('যেমন: ১,৮৫০', 'e.g. 1,850'); priceInps[0].min = '0'; }
+  if (priceInps[1]) { priceInps[1].placeholder = L('যেমন: ১,৪৯০ (ঐচ্ছিক)', 'e.g. 1,490 (optional)'); priceInps[1].min = '0'; }
+  if (nameInp) nameInp.setAttribute('autocomplete', 'off');
   const desc = $$('textarea', root)[0];
   if (desc) { desc.id = 'fd-p-desc'; desc.value = p ? (p.desc || '') : ''; }
   $$('button, a', root).forEach(b => {
@@ -2708,9 +3653,17 @@ function hydrateProductForm(root, editing) {
     });
     file.addEventListener('change', () => {
       const f = file.files && file.files[0]; if (!f) return;
+      if (!f.type.startsWith('image/')) {
+        toast(L('ছবির ফাইল দিন','Choose an image file'), 'error'); return;
+      }
+      if (f.size > 8 * 1024 * 1024) {
+        toast(L('ছবি ৮MB-এর বেশি হতে পারবে না','Image must be under 8MB'), 'error');
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
-        ui.productImage = String(reader.result);
+        const applyImage = dataUrl => {
+        ui.productImage = dataUrl;
         const first = $('img', root);
         if (first) first.src = ui.productImage;
         else {
@@ -2719,6 +3672,25 @@ function hydrateProductForm(root, editing) {
             '" alt="" style="width:100%;height:180px;object-fit:cover;border-radius:16px">';
         }
         toast(t('imageAdded'));
+        };
+        /* downscale to max 800px JPEG: a raw phone photo as data URL
+           would overflow localStorage and silently break all saving */
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const scale = Math.min(1, 800 / Math.max(img.width, img.height));
+            if (scale >= 1 && String(reader.result).length < 400000) {
+              applyImage(String(reader.result)); return;
+            }
+            const cv = document.createElement('canvas');
+            cv.width = Math.round(img.width * scale);
+            cv.height = Math.round(img.height * scale);
+            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+            applyImage(cv.toDataURL('image/jpeg', 0.82));
+          } catch (err) { applyImage(String(reader.result)); }
+        };
+        img.onerror = () => toast(L('ছবি পড়া যায়নি','Could not read image'), 'error');
+        img.src = String(reader.result);
       };
       reader.readAsDataURL(f);
     });
@@ -2748,29 +3720,101 @@ function hydrateManualOrder(root) {
     sel.id = 'fd-o-product';
     sel.innerHTML = '<option value="">' + esc(L('পণ্য নির্বাচন করুন','Select a product')) + '</option>' +
       (db().products.length
-      ? db().products.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) +
-          ' — ' + esc(money(effPrice(p))) + '</option>').join('')
+      ? db().products.filter(p => p.status !== 'draft')
+          .map(p => '<option value="' + esc(p.id) + '"' +
+          (numOf(p.stock) <= 0 ? ' disabled' : '') + '>' + esc(p.name) +
+          ' — ' + esc(money(effPrice(p))) +
+          (numOf(p.stock) <= 0 ? ' (' + esc(t('stockOut','স্টক শেষ')) + ')' : '') +
+          '</option>').join('')
       : '<option value="">' + esc(t('noProducts')) + '</option>');
     sel.value = '';
   }
   const nums = fields.filter(f => f.type === 'number');
   if (nums[0]) { nums[0].id = 'fd-o-delivery'; nums[0].value = c3().delivery.inside; }
+  /* delivery zone from delivery settings (inside/outside + free-above) */
+  let zoneSel = $('#fd-o-zone', root);
+  if (!zoneSel && nums[0]) {
+    const dv = c3().delivery;
+    const wrap = document.createElement('label');
+    wrap.className = 'fd-zone-wrap';
+    wrap.innerHTML = '<span>' + esc(L('ডেলিভারি এলাকা', 'Delivery zone')) + '</span>' +
+      '<select id="fd-o-zone" class="fd-input">' +
+      '<option value="inside">' + esc(L('ঢাকার ভেতরে', 'Inside Dhaka')) + ' — ' + esc(money(dv.inside)) + '</option>' +
+      '<option value="outside">' + esc(L('ঢাকার বাইরে', 'Outside Dhaka')) + ' — ' + esc(money(dv.outside)) + '</option>' +
+      '</select>' +
+      (dv.freeAbove ? '<small>' + esc(L('ফ্রি ডেলিভারি: ', 'Free delivery above ')) +
+        esc(money(dv.freeAbove)) + esc(L(' এর বেশি অর্ডারে', '')) + '</small>' : '');
+    const anchor = nums[0].closest('label') || nums[0];
+    anchor.insertAdjacentElement('beforebegin', wrap);
+    zoneSel = $('#fd-o-zone', root);
+  }
+  ui.manualZone = 'inside'; ui.manualDeliveryEdited = false;
   const qtyInp = nums.find(f => f.id !== 'fd-o-delivery');
   if (qtyInp) { qtyInp.id = 'fd-o-qty'; qtyInp.value = qtyInp.value || 1; qtyInp.min = '1'; }
   const btn = $$('button', root).find(b => b.type === 'submit' ||
     /অর্ডার কনফার্ম|অর্ডার তৈরি|Confirm Order|Create Order|সেভ|যোগ/.test(b.textContent));
   if (btn) { btn.type = 'button'; btn.dataset.manualOrderCreate = '1'; }
+  if (tel) { tel.setAttribute('inputmode','tel'); tel.setAttribute('autocomplete','tel'); }
+  if (texts[0]) texts[0].setAttribute('autocomplete','name');
+  if (addr) addr.setAttribute('autocomplete','street-address');
+  const clearErr = el => { if (!el) return; el.classList.remove('fd-field-error');
+    el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby');
+    const hint = el.parentElement && el.parentElement.querySelector('.fd-inline-error');
+    if (hint) hint.remove(); };
+  const totalEls = leafEls(root).filter(e => e.closest('main') &&
+    /^৳[০-৯0-9,]+$/.test(e.textContent.trim()));
+  totalEls.forEach(e => e.dataset.manualTotal = '1');
+  let breakdown = $('#fd-manual-breakdown', root);
+  if (!breakdown && btn) {
+    breakdown = document.createElement('p');
+    breakdown.id = 'fd-manual-breakdown';
+    breakdown.className = 'fd-manual-breakdown';
+    breakdown.setAttribute('aria-live', 'polite');
+    btn.insertAdjacentElement('beforebegin', breakdown);
+  }
+  const zoneCharge = sub => {
+    const dv = c3().delivery;
+    if (dv.freeAbove && sub >= dv.freeAbove) return 0;
+    return numOf(ui.manualZone === 'outside' ? dv.outside : dv.inside);
+  };
   const updTotal = () => {
     const prod = db().products.find(x => x.id === (sel && sel.value));
-    const qty = Math.max(1, Number((qtyInp && qtyInp.value) || ui.manualQty || 1));
-    const del = Math.max(0, Number((nums[0] && nums[0].value) || 0));
-    const total = prod ? effPrice(prod) * qty + del : 0;
-    leafEls(root).forEach(e => {
-      if (/^৳[\d,]+$/.test(e.textContent.trim()) && e.closest('main'))
-        e.textContent = money(total);
-    });
+    const qty = Math.max(1, Math.min(999, numOf(enDigits((qtyInp && qtyInp.value) || ui.manualQty || 1)) || 1));
+    ui.manualQty = qty;
+    const sub0 = prod ? effPrice(prod) * qty : 0;
+    if (nums[0] && !ui.manualDeliveryEdited) nums[0].value = zoneCharge(sub0);
+    const del = Math.max(0, numOf(enDigits((nums[0] && nums[0].value) || 0)));
+    const sub = sub0;
+    const total = prod ? sub + del : 0;
+    totalEls.forEach(e => { e.textContent = money(total); });
+    if (breakdown) breakdown.textContent = prod
+      ? prod.name + ' × ' + num(qty) + ' = ' + money(sub) + '  +  ' +
+        L('ডেলিভারি','Delivery') + ' ' + (del === 0 ? L('ফ্রি','Free') : money(del)) +
+        '  =  ' + money(total) +
+        (qty > prod.stock ? '  •  ' + L('স্টকে আছে মাত্র ','Only ') + num(prod.stock) +
+          L('টি',' in stock') : '')
+      : L('পণ্য নির্বাচন করলেই মোট বিল দেখা যাবে','Select a product to see the total');
+    if (btn) btn.textContent = L('অর্ডার তৈরি করুন','Create order') +
+      (prod ? ' • ' + money(total) : '');
   };
-  [sel, qtyInp, nums[0]].forEach(el => { if (el) el.addEventListener('input', updTotal); });
+  [sel, qtyInp].forEach(el => { if (el) {
+    el.addEventListener('input', () => { clearErr(el); updTotal(); });
+    el.addEventListener('change', () => { clearErr(el); updTotal(); });
+  }});
+  if (nums[0]) nums[0].addEventListener('input', () => {
+    ui.manualDeliveryEdited = true; clearErr(nums[0]); updTotal();
+  });
+  if (zoneSel) zoneSel.addEventListener('change', () => {
+    ui.manualZone = zoneSel.value; ui.manualDeliveryEdited = false; updTotal();
+  });
+  [texts[0], tel, addr].forEach(el => { if (el) {
+    el.addEventListener('input', () => clearErr(el));
+    el.addEventListener('change', () => clearErr(el));
+  }});
+  if (tel) tel.addEventListener('blur', () => {
+    const v = normalizeBdPhone(tel.value);
+    if (v) { tel.value = v; clearErr(tel); }
+  });
   ui.manualQty = 1;
   $$('button', root).forEach(b => {
     const ic = b.querySelector('.material-symbols-outlined');
@@ -2781,7 +3825,9 @@ function hydrateManualOrder(root) {
         ui.manualQty = Math.max(1, (ui.manualQty || 1) + (name === 'add' ? 1 : -1));
         if (qtyInp) qtyInp.value = ui.manualQty;
         leafEls(root).forEach(e => {
-          if (/^[০-৯0-9]$/.test(e.textContent.trim()) && e.closest('main'))
+          if (/^[০-৯0-9]+$/.test(e.textContent.trim()) && e.closest('main') &&
+              !e.dataset.manualTotal && e.textContent.trim().length <= 3 &&
+              e.closest('div') && /add|remove/.test(e.closest('div').textContent))
             e.textContent = num(ui.manualQty);
         });
         updTotal();
@@ -2796,7 +3842,7 @@ function hydrateManualOrder(root) {
       note.id = 'fd-free-limit';
       note.className = 'font-body text-body-md';
       note.style.opacity = '.7';
-      note.textContent = t('usageOrders') + ': ' + num(db().orders.length) + ' / ' + num(60);
+      note.textContent = t('usageOrders') + ': ' + num(ordersThisMonth()) + ' / ' + num(60);
       main.insertBefore(note, main.firstChild);
     }
   }
@@ -2825,6 +3871,11 @@ function hydrateStock(root) {
 function hydrateCourierAdd(root) {
   hideContaining(root, 'Paperfly');
   $$('input', root).forEach(inp => { inp.value = ''; });
+  const texts = $$('input', root).filter(i => ['text','tel','url'].includes(i.type));
+  if (texts[0]) texts[0].id = 'fd-ca-name';
+  const nums = $$('input[type="number"]', root);
+  if (nums[0]) nums[0].id = 'fd-ca-inside';
+  if (nums[1]) nums[1].id = 'fd-ca-outside';
   const btn = $$('button', root).find(b => /সেভ|যোগ|Save|Add/.test(b.textContent));
   if (btn) { btn.type = 'button'; btn.dataset.courierAddSave = '1'; }
 }
@@ -2832,14 +3883,15 @@ function hydrateCourierAdd(root) {
 
 /* ---------- desktop shell for mobile Stitch screens ---------- */
 function desktopSidebarHtml() {
-  if (window.innerWidth < 1024 || !S.session || PREAUTH.includes(route.name) || role() === 'admin') return '';
+  if (window.innerWidth < 1024 || !S.session ||
+      ['login','admin-login'].includes(route.name) || role() === 'admin') return '';
   const items = [
     ['home','home',t('home')],['orders','receipt_long',t('orders')],['products','inventory_2',t('products')],
     ['menu','grid_view',t('menu')],['automation','bolt',L('অটোমেশন','Automation')],
     ['reports','monitoring',L('রিপোর্ট','Reports')],['settings','settings',t('settings')],
     ['notifications','notifications',L('নোটিফিকেশন','Notifications')]];
   const acts = [['product-add','add_box',t('addProduct','পণ্য যোগ')],['order-add','add_shopping_cart',t('addOrder','অর্ডার যোগ')],['stock','inventory',t('updateStock','স্টক আপডেট')]];
-  return '<aside class="fd-sidebar"><div class="fd-side-brand"><span class="fd-side-logo"><img src="assets/img/fs-logo.png" alt=""></span><span><b>Fluctuate Dashboard</b><small>' + esc(db().shop.name) + '</small></span></div>' +
+  return '<aside class="fd-sidebar"><div class="fd-side-brand"><span class="fd-side-logo"><img src="assets/img/fs-logo.png" alt="Fluctuate Dashboard"></span><span><b>Fluctuate Dashboard</b><small>' + esc(db().shop.name) + '</small></span></div>' +
     '<nav>' + items.map(i => '<a href="#/' + i[0] + '" class="fd-side-item' + (route.name === i[0] ? ' active' : '') + '"><span class="material-symbols-outlined">' + i[1] + '</span>' + esc(i[2]) + '</a>').join('') + '</nav>' +
     '<div class="fd-side-acts"><p>' + esc(L('নতুন যোগ করুন','Add new')) + '</p>' +
     acts.map(i => '<a href="#/' + i[0] + '" class="fd-side-act"><span class="material-symbols-outlined">' + i[1] + '</span>' + esc(i[2]) + '</a>').join('') + '</div>' +
@@ -2855,7 +3907,7 @@ function realDateText() {
 function postFix(root) {
   const wide = window.innerWidth >= 1024;
   document.body.classList.toggle('fd-wide', wide);
-  document.body.classList.toggle('fd-has-sidebar', wide && !!S.session && !PREAUTH.includes(route.name) && role() !== 'admin');
+  document.body.classList.toggle('fd-has-sidebar', wide && !!S.session && !['login','admin-login'].includes(route.name) && role() !== 'admin');
   /* real date, avatar alt, stray sync ghost, numerals */
   $$('*', root).forEach(e => {
     const tx = e.textContent;
@@ -2865,10 +3917,28 @@ function postFix(root) {
     if (e.children.length===0 && S.lang === 'bn' && /^৳[0-9,]+$/.test(tx.trim())) e.textContent = bnDigits(tx.trim());
     if (e.children.length===0 && S.lang === 'bn' && /^[0-9][0-9,]*$/.test(tx.trim())) e.textContent = bnDigits(tx.trim());
     if (e.children.length===0 && S.lang === 'bn' && /\+[0-9]+%/.test(tx)) e.textContent = bnDigits(tx);
+    /* pure-digit / digit+punctuation leaves carry no Bangla letters, so
+       translateDom's letter check would miss them in English mode */
+    if (e.children.length===0 && S.lang === 'en' && /^[০-৯][০-৯,.:/%+\- ]*$/.test(tx.trim()))
+      e.textContent = enDigits(tx);
+  });
+  if (S.lang === 'en') $$('[placeholder],[aria-label],[title]', root).forEach(el => {
+    for (const a of ['placeholder','aria-label','title']) {
+      const v = el.getAttribute(a);
+      if (v && /[০-৯]/.test(v) && !/[\u0980-\u09E5\u09F0-\u09FF]/.test(v))
+        el.setAttribute(a, enDigits(v));
+    }
   });
   $$('img', root).forEach(img => {
     if (/তানভীর|Tanvir|avatar/i.test(img.alt || '')) img.alt = identity().name;
-    img.loading = 'lazy';
+    if ((img.getAttribute('src') || '').includes('fs-logo') && !img.alt)
+      img.alt = 'Fluctuate Dashboard';
+    img.loading = 'lazy'; img.decoding = 'async';
+  });
+  $$('input[data-theme-toggle]', root).forEach(inp => {
+    inp.setAttribute('aria-label', L('ডার্ক মোড', 'Dark mode'));
+    inp.setAttribute('role', 'switch');
+    inp.setAttribute('aria-checked', S.theme === 'dark' ? 'true' : 'false');
   });
   /* desktop tables: header match, clickable order rows, status pills */
   $$('table', root).forEach(tbl => {
@@ -2894,8 +3964,7 @@ function postFix(root) {
     const o = db().orders.find(x => x.id === route.param);
     if (o) $$('[data-order-action]', root).forEach(b => {
       const a = b.dataset.orderAction;
-      const allowed = { confirmed:['pending'], shipped:['confirmed'], delivered:['shipped'],
-                        cancelled:['pending','confirmed'] }[a];
+      const allowed = ORDER_FLOW[a];
       if (allowed && !allowed.includes(o.status)) b.style.display = 'none';
       if (a === 'call') b.style.flex = '1';
     });
@@ -2917,8 +3986,12 @@ function postFix(root) {
           e.textContent = money(effPrice(p));
       });
       const imgs = $$('img', root);
-      if (p.img && imgs[0]) imgs[0].src = p.img;
-      imgs.slice(1).forEach((im, i) => { if (p.gallery && p.gallery[i]) im.src = p.gallery[i]; });
+      const mainImg = (S.mode === 'demo' && canonImg(p.id)) || p.img;
+      if (mainImg && imgs[0]) { imgs[0].src = mainImg; imgs[0].alt = p.name; }
+      imgs.slice(1).forEach((im, i) => {
+        const g = p.gallery && p.gallery[i];
+        im.src = g || mainImg || im.src; im.alt = p.name;
+      });
     }
   }
   /* manual order: no preselected contradiction */
@@ -2951,14 +4024,64 @@ function postFix(root) {
       tools.innerHTML = '<input id="fd-desk-order-search" type="search" placeholder="' + esc(t('searchOrders')) + '" value="' + esc(ui.desktopOrderQuery || '') + '">' +
         '<a href="#/order-add" class="fd-btn-yellow fd-desk-add">+ ' + esc(t('addOrder','অর্ডার যোগ')) + '</a>';
       tbl.parentElement.insertBefore(tools, tbl);
+      tools.insertAdjacentHTML('afterend', ordersToolsHtml());
       const inp = $('#fd-desk-order-search', tools);
+      const applyDeskQuery = () => {
+        const q = (ui.desktopOrderQuery || '').toLowerCase();
+        const qd = enDigits(q).replace(/[^0-9]/g, '');
+        let visible = 0, totalRows = 0;
+        const tab = ui.desktopOrderTab || 'all';
+        $$('tbody tr', tbl).forEach(tr => {
+          if (tr.id === 'fd-desk-empty') return;
+          totalRows++;
+          const tx = tr.textContent.toLowerCase();
+          const match = !q || tx.includes(q) ||
+            (qd && tx.replace(/[^0-9]/g, '').includes(qd));
+          const show = q ? match
+            : (tab === 'all' || tr.dataset.status === tab);
+          tr.style.display = show ? '' : 'none';
+          if (show) visible++;
+        });
+        const tbody = $('tbody', tbl);
+        let emptyRow = $('#fd-desk-empty', tbl);
+        if (!visible && tbody) {
+          if (!emptyRow) {
+            emptyRow = document.createElement('tr');
+            emptyRow.id = 'fd-desk-empty';
+            emptyRow.innerHTML = '<td colspan="7" class="px-4 text-center" style="padding:32px 16px">' +
+              esc(t('noResults')) + '<br><button type="button" class="fd-btn-dark" ' +
+              'data-search-reset="desktop" style="margin-top:12px">' +
+              esc(t('resetFilters')) + '</button></td>';
+            tbody.appendChild(emptyRow);
+          }
+          emptyRow.style.display = '';
+        } else if (emptyRow) emptyRow.style.display = 'none';
+        const sub = leafEls(root).find(e => /আজ মোট|orders today|দেখানো হচ্ছে|Showing|টি অর্ডার$|orders$/.test(e.textContent.trim()));
+        const unfiltered = !q && (ui.desktopOrderTab || 'all') === 'all';
+        if (sub) sub.textContent = S.lang === 'en'
+          ? (unfiltered ? visible + ' orders today'
+             : 'Showing ' + visible + (visible === 1 ? ' order' : ' orders'))
+          : (unfiltered ? 'আজ মোট ' + bnDigits(visible) + 'টি অর্ডার'
+             : 'দেখানো হচ্ছে ' + bnDigits(visible) + 'টি অর্ডার');
+      };
       inp.addEventListener('input', () => {
-        const q = inp.value.toLowerCase();
-        $$('tbody tr', tbl).forEach(tr => { tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+        ui.desktopOrderQuery = inp.value; applyDeskQuery();
+      });
+      applyDeskQuery();
+      $$('button', root).forEach(b => {
+        if (b.textContent.trim() === 'চালু হয়েছে') {
+          b.textContent = statusLabel('shipped');
+          b.dataset.desktopTab = 'shipped';
+          const on = (ui.desktopOrderTab || 'all') === 'shipped';
+          b.style.background = on ? '#FFD500' : 'transparent';
+          b.style.color = on ? '#0A0A0A' : '';
+        }
       });
       const tabBar = $$('button[data-desktop-tab]', root)[0];
-      if (tabBar && tabBar.parentElement && !tabBar.parentElement.querySelector('[data-desktop-tab="delivered"]')) {
-        ['delivered','cancelled'].forEach(st => {
+      if (tabBar && tabBar.parentElement) {
+        ['shipped','delivered','cancelled'].filter(st =>
+          !tabBar.parentElement.querySelector('[data-desktop-tab="' + st + '"]'))
+        .forEach(st => {
           const c = tabBar.cloneNode(true);
           c.dataset.desktopTab = st; c.textContent = statusLabel(st);
           c.style.background = (ui.desktopOrderTab || 'all') === st ? '#FFD500' : 'transparent';
@@ -2979,10 +4102,11 @@ function postFix(root) {
       b.setAttribute('aria-label', b.textContent.trim() || L('বাটন','Button'));
   });
   if (route.name === 'products' && window.innerWidth < 1024) {
-    $$('article', root).forEach((c, i) => {
-      const pr = db().products[i]; if (!pr || c.querySelector('.fd-sku')) return;
+    $$('article', root).forEach(c => {
+      const pr = prodById(c.dataset.productId);
+      if (!pr || c.querySelector('.fd-sku')) return;
       const h = c.querySelector('h2');
-      if (h) h.insertAdjacentHTML('afterend', '<span class="fd-sku">' + esc(pr.sku || ('SKU-' + String(i+1).padStart(3,'0'))) + '</span>');
+      if (h) h.insertAdjacentHTML('afterend', '<span class="fd-sku">' + esc(pr.sku || '—') + '</span>');
     });
   }
   if (route.name === 'orders' && window.innerWidth < 1024 && !$('#fd-mobile-order-add', root)) {
@@ -2993,11 +4117,105 @@ function postFix(root) {
     const main = $('main', root) || root.firstElementChild;
     if (main) main.insertAdjacentHTML('afterbegin', '<p id="fd-mobile-date" class="fd-mobile-date">' + esc((S.lang==='en'?'Today ':'আজ ') + realDateText()) + '</p>');
   }
+  /* home chart day labels: 7 bars ending today, no skipped day */
+  if (route.name === 'home') {
+    const dayNames = S.lang === 'en'
+      ? ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+      : ['রবি','সোম','মঙ্গল','বুধ','বৃহ','শুক্র','শনি'];
+    const labels = leafEls(root).filter(e =>
+      /^(শনি|রবি|সোম|মঙ্গল|বুধ|বৃহ|বৃহঃ|শুক্র|আজ|Sat|Sun|Mon|Tue|Wed|Thu|Fri|Today)$/
+        .test(e.textContent.trim()));
+    if (labels.length >= 7) {
+      const last7 = labels.slice(-7);
+      last7.forEach((e, i) => {
+        e.textContent = i === 6 ? L('আজ','Today')
+          : dayNames[(new Date().getDay() - (6 - i) + 70) % 7];
+      });
+    }
+  }
   /* chart values/axis labels */
   if (route.name === 'reports' || route.name === 'home') {
     const vals = c3().sales7 || [];
     $$('[data-chart-val]', root).forEach((e, i) => { if (vals[i] !== undefined) e.textContent = money(vals[i]); });
   }
+}
+
+/* ---------- global search: orders, products, customers, menu ---------- */
+function openGlobalSearch() {
+  if ($('#fd-search-overlay')) return;
+  const o = document.createElement('div');
+  o.id = 'fd-search-overlay'; o.className = 'fd-search-overlay';
+  o.innerHTML = '<div class="fd-search-box" role="dialog" aria-modal="true" aria-label="' +
+    esc(L('খুঁজুন', 'Search')) + '">' +
+    '<div class="fd-search-head"><span class="material-symbols-outlined">search</span>' +
+    '<input id="fd-global-search" type="search" autocomplete="off" placeholder="' +
+    esc(L('অর্ডার, পণ্য, ক্রেতা খুঁজুন…', 'Search orders, products, customers…')) + '">' +
+    '<button type="button" id="fd-search-close" aria-label="' + esc(L('বন্ধ করুন', 'Close')) +
+    '"><span class="material-symbols-outlined">close</span></button></div>' +
+    '<div id="fd-search-results" class="fd-search-results"></div></div>';
+  document.body.appendChild(o);
+  const inp = $('#fd-global-search', o), results = $('#fd-search-results', o);
+  const close = () => o.remove();
+  $('#fd-search-close', o).onclick = close;
+  o.onclick = e => { if (e.target === o) close(); };
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Escape') close();
+    if (['ArrowDown','ArrowUp','Enter'].includes(e.key)) {
+      const hits = $$('.fd-search-hit', results);
+      if (!hits.length) return;
+      e.preventDefault();
+      let idx = hits.findIndex(h => h.classList.contains('active'));
+      if (e.key === 'Enter') { (hits[idx] || hits[0]).click(); return; }
+      idx = e.key === 'ArrowDown'
+        ? Math.min(hits.length - 1, idx + 1) : Math.max(0, idx - 1);
+      hits.forEach(h => h.classList.remove('active'));
+      hits[idx].classList.add('active');
+      hits[idx].scrollIntoView({ block:'nearest' });
+    }
+  });
+  const renderResults = () => {
+    const q = inp.value.trim().toLowerCase();
+    const qd = enDigits(q).replace(/[^0-9]/g, '');
+    if (!q) { results.innerHTML = '<p class="fd-empty">' +
+      esc(L('নাম, নম্বর বা অর্ডার আইডি লিখুন', 'Type a name, number or order ID')) + '</p>'; return; }
+    const hits = [];
+    scopedOrders().filter(x => x.customer.toLowerCase().includes(q) ||
+        x.id.toLowerCase().includes(q) ||
+        (qd && role() !== 'viewer' && x.phone.replace(/[^0-9]/g, '').includes(qd)))
+      .slice(0, 5).forEach(x => hits.push(['receipt_long',
+        '#' + x.id + ' • ' + x.customer, statusLabel(x.status) + ' • ' + money(orderTotal(x).total),
+        '#/order-detail/' + encodeURIComponent(x.id)]));
+    db().products.filter(pr => pr.name.toLowerCase().includes(q) ||
+        (pr.sku || '').toLowerCase().includes(q))
+      .slice(0, 5).forEach(pr => hits.push(['inventory_2', pr.name,
+        (pr.sku || '') + ' • ' + money(effPrice(pr)),
+        canManageProducts() ? '#/product-edit/' + encodeURIComponent(pr.id) : '#/products']));
+    (c3().customers || []).filter(cu => cu.name.toLowerCase().includes(q) ||
+        (qd && role() !== 'viewer' && cu.phone.replace(/[^0-9]/g, '').includes(qd)))
+      .slice(0, 4).forEach(cu => hits.push(['person', cu.name,
+        maskPhone(cu.phone) + ' • ' + cu.district, '#/customers', cu.name]));
+    MENU_GROUPS.forEach(([, items]) => items.forEach(([r, icon, key]) => {
+      const bn = (window.I18N.bn[key] || '').toLowerCase();
+      const en = (window.I18N.en[key] || '').toLowerCase();
+      if (routeAllowed(r) && (bn.includes(q) || en.includes(q)))
+        hits.push([icon, t(key), L('মেনু', 'Menu'), '#/' + r]);
+    }));
+    results.innerHTML = hits.length ? hits.map(h =>
+      '<a class="fd-search-hit" href="' + h[3] + '">' +
+      '<span class="fd-menu-ico"><span class="material-symbols-outlined">' + h[0] + '</span></span>' +
+      '<span style="flex:1;min-width:0"><b>' + esc(h[1]) + '</b><br><small>' + esc(h[2]) +
+      '</small></span></a>').join('')
+      : '<p class="fd-empty">' + esc(t('noResults')) + '</p>' + searchResetHtml('global');
+    $$('.fd-search-hit', results).forEach((a, i) =>
+      a.addEventListener('click', () => {
+        const hit = hits[i];
+        if (hit && hit[4]) ui.customerQuery = hit[4];
+        close();
+      }));
+  };
+  inp.addEventListener('input', renderResults);
+  renderResults();
+  inp.focus();
 }
 
 /* ---------- render ---------- */
@@ -3014,10 +4232,28 @@ function render(animate = true) {
     ? ' page-enter-' + navDir : '') + '">' + tpl + '</div>' + navHtml();
   const root = $('.fd-page', app);
   root.dataset.screen = screen;
+  if (route.name === 'not-found') {
+    root.innerHTML = '<main style="max-width:560px;margin:12vh auto;padding:24px">' +
+      '<section class="fd-card" role="alert" style="text-align:center;padding:40px 24px">' +
+      '<span class="material-symbols-outlined" style="font-size:52px;opacity:.5">search_off</span>' +
+      '<h1 class="font-title text-title-lg" style="margin:12px 0 8px">' +
+      esc(notFoundMsg()) + '</h1>' +
+      '<p class="font-body text-body-md" style="opacity:.75;margin-bottom:20px">' +
+      esc(L('লিংকটি ঠিক আছে কিনা দেখুন, অথবা হোমে ফিরে যান।',
+            'Check the link, or go back home.')) + '</p>' +
+      '<a href="#/' + (S.session ? 'home' : 'login') + '" class="fd-btn-main" ' +
+      'style="display:inline-block;padding:12px 26px">' +
+      esc(S.session ? t('home') : t('loginBtn')) + '</a></section></main>';
+    document.title = notFoundMsg() + ' — Fluctuate Dashboard';
+    app.dataset.routeKey = 'not-found/' + (route.param || '');
+    firstRender = false; save(); return;
+  }
   /* hydrate by route */
   const needPlan = lockedFor(route.name);
   try {
-    if (S.session && !PREAUTH.includes(route.name)) ensureMain(root);
+    reconcileShipments();
+    db().products.forEach(pr => syncStockNotification(pr));
+    if (S.session && !['login','admin-login'].includes(route.name)) ensureMain(root);
     if (needPlan) {
       /* scrub sample identity from locked header, then lock card */
       leafEls(root).forEach(e => {
@@ -3033,6 +4269,8 @@ function render(animate = true) {
       if (S.session && S.session.type === 'staff') hydrateStaffHome(root);
       else if (curPlan() === 'Free') hydrateFreeHome(root);
       else hydrateHome(root);
+      insertActionQueue(root);
+      insertHomeCards(root);
     }
     else if (route.name === 'orders') hydrateOrders(root);
     else if (route.name === 'order-detail') hydrateOrderDetail(root);
@@ -3075,13 +4313,32 @@ function render(animate = true) {
     else if (route.name === 'admin-create') hydrateAdminCreate(root);
     else if (route.name === 'admin-client') hydrateAdminClient(root);
     else if (route.name === 'admin-settings') hydrateAdminSettings(root);
-  } catch (e) { if (window.console) console.error('hydrate', route.name, e); }
+  } catch (e) {
+    if (window.console) console.error('hydrate', route.name, e);
+    /* Never leave Stitch sample data on screen as if it were real. */
+    const main = $('main', root);
+    const errHtml = '<section class="fd-card" role="alert" ' +
+      'style="text-align:center;padding:32px 20px">' +
+      '<h2 class="font-title text-title-lg">' +
+      esc(L('পেজটি লোড হয়নি', 'This page could not load')) + '</h2>' +
+      '<p class="font-body text-body-md" style="opacity:.75;margin:10px 0 18px">' +
+      esc(L('আবার চেষ্টা করুন। আপনার ডেটা ঠিক আছে।',
+            'Please try again. Your data is safe.')) + '</p>' +
+      '<button type="button" class="fd-btn-main" data-hydrate-retry="1" ' +
+      'style="width:auto;padding:12px 26px">' +
+      esc(L('আবার চেষ্টা করুন', 'Try again')) + '</button></section>';
+    if (main) main.innerHTML = errHtml;
+    else root.innerHTML = errHtml;
+  }
   headerChrome(root);
   hydrateDesktop(root);
   hydrateGeneric(root);
   postFix(root);
   translateDom(app);
-  document.title = (S.lang === 'en' ? ({home:'Home',orders:'Orders',products:'Products',settings:'Settings',menu:'Menu',notifications:'Notifications',login:'Login','order-detail':'Order details',stock:'Stock update','order-add':'Add order','product-edit':'Edit product',reports:'Reports'}[route.name] || 'Dashboard') : (window.STITCH_TITLES[screen] || 'Fluctuate')) + ' — Fluctuate Dashboard';
+  const TITLES_EN = {home:'Home',orders:'Orders',products:'Products',settings:'Settings',menu:'Menu',notifications:'Notifications',login:'Login','admin-login':'Admin Login','order-detail':'Order details',stock:'Stock update','order-add':'Add order','product-add':'Add product','product-edit':'Edit product',reports:'Reports',customers:'Customers',automation:'Automation','automation-log':'Automation log',courier:'Courier settings','courier-add':'Add courier',shipments:'Shipments',inbox:'Inbox',chat:'Chat',coupons:'Coupons','delivery-settings':'Delivery settings',incomplete:'Incomplete orders',staff:'Staff','staff-detail':'Staff detail',plans:'Plans',payment:'Payment',subscription:'Subscription','notif-control':'Notification settings','profile-edit':'Edit profile','ai-chat':'AI chat','mcp-add':'AI product add',sheets:'Google Sheets',visitors:'Visitors','site-health':'Site health',help:'Help',legal:'Legal',admin:'Admin','admin-clients':'Clients','admin-create':'Create client','admin-client':'Client detail','admin-settings':'Admin settings'};
+  document.title = (S.lang === 'en' ? (TITLES_EN[route.name] || 'Dashboard')
+    : (route.name === 'menu' ? 'মেনু' : window.STITCH_TITLES[screen] || 'Fluctuate')) +
+    ' — Fluctuate Dashboard';
   app.dataset.routeKey = route.name + '/' + (route.param || '');
   /* scroll preservation: back to a list restores position */
   const saved = scrollPos[app.dataset.routeKey];
@@ -3112,6 +4369,7 @@ async function doAdminLogin(root) {
     if (/config unavailable|backend not configured|Failed to fetch|NetworkError/i.test(msg)) {
       /* no backend: clearly-labelled demo admin with demo data */
       S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); ui.courierSel = undefined; ui.courierSelMode = null;
+      ui.stockDraft = {}; ui.selectedOrders = {}; ui.bulkMode = false; ui.orderView = null;
       S.session = { type:'admin', name:L('ডেমো অ্যাডমিন', 'Demo Admin') };
       save(); showSkeleton(() => go('admin'));
       toast(L('ডেমো অ্যাডমিন মোড', 'Demo admin mode'));
@@ -3127,7 +4385,17 @@ async function doLogin(root) {
     const staff = db().staff.find(s => s.id === idVal || s.phone === idVal) ||
       (S.mode === 'demo' ? null : window.DEMO.staff.find(s => s.id === idVal || s.phone === idVal));
     if (!staff || !pass) { toast(t('loginError'), 'error'); return; }
-    if (S.mode !== 'demo') { S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); ui.courierSel = undefined; ui.courierSelMode = null; }
+    /* Demo staff accounts have a real (labelled) demo password; any
+       password must not work. Reset changes it in the demo db. */
+    const saved = (S.dbs.demo.staff || []).find(s => s.id === staff.id);
+    const expected = (saved && saved.demoPassword) || staff.demoPassword || 'demo1234';
+    if (pass !== expected) {
+      toast(L('স্টাফ পাসওয়ার্ড ভুল (ডেমো পাসওয়ার্ড: demo1234)',
+              'Wrong staff password (demo password: demo1234)'), 'error');
+      return;
+    }
+    if (S.mode !== 'demo') { S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); ui.courierSel = undefined; ui.courierSelMode = null;
+      ui.stockDraft = {}; ui.selectedOrders = {}; ui.bulkMode = false; ui.orderView = null; }
     S.session = { type:'staff', name:staff.name, role:staff.role, staffId:staff.id };
     save(); startRealtime(); showSkeleton(() => go('home'));
     return;
@@ -3138,11 +4406,21 @@ async function doLogin(root) {
     const user = await window.FluctuateAuth.signIn(idVal, pass);
     const prof = await window.FluctuateAuth.profile(user.id);
     if (!prof) { window.FluctuateAuth.signOut(); toast(t('loginError'), 'error'); return; }
+    if (!['admin','owner','staff'].includes(prof.role)) {
+      window.FluctuateAuth.signOut(); toast(t('loginError'), 'error'); return;
+    }
     S.mode = 'live';
+    /* A staff profile must never become an owner session. The staff
+       sub-role lives in the staff table; until that lookup is wired,
+       live staff get the least-privilege viewer role. */
     S.session = prof.role === 'admin'
       ? { type:'admin', name:prof.full_name || 'Admin' }
-      : { type:'owner', name:prof.full_name || db().shop.owner };
-    save(); showSkeleton(() => go(prof.role === 'admin' ? 'admin' : 'home'));
+      : prof.role === 'staff'
+        ? { type:'staff', name:prof.full_name || 'Staff', role:'viewer',
+            staffId:null }
+        : { type:'owner', name:prof.full_name || db().shop.owner };
+    save(); startRealtime();
+    showSkeleton(() => go(prof.role === 'admin' ? 'admin' : 'home'));
   } catch (e) {
     toast(S.lang === 'en' ? 'Login failed. Check ID and password, or use Demo Mode.'
                            : 'লগইন হয়নি। আইডি ও পাসওয়ার্ড দেখুন, অথবা ডেমো মোডে ঢুকুন।', 'error');
@@ -3151,119 +4429,15 @@ async function doLogin(root) {
 async function doLogout() {
   if (!(await askConfirm(t('logoutConfirm', 'লগআউট করবেন?'), true))) return;
   if (window.FluctuateAuth) window.FluctuateAuth.signOut();
-  stopRealtime(); S.session = null;
+  stopRealtime(); S.session = null; ui.stockDraft = {};
+  ui.selectedOrders = {}; ui.bulkMode = false; ui.orderView = null;
   if (S.mode === 'demo') S.mode = 'live';
   save(); go('login');
 }
 
-/* ---------- global events ---------- */
-document.addEventListener('click', async e => {
-  const orow = e.target.closest('[data-order-row]');
-  if (orow && !e.target.closest('a,button')) { go('order-detail', orow.dataset.orderRow); return; }
-  if (e.target.closest('[data-product-preview]')) {
-    e.preventDefault();
-    const nm = $('#fd-p-name'); const pr = $('#fd-p-price');
-    toast(L('প্রিভিউ: ','Preview: ') + ((nm && nm.value) || L('পণ্য','Product')) + ' • ' + money(Number(pr && pr.value) || 0));
-    return;
-  }
-  const gdel = e.target.closest('[data-gallery-delete]');
-  if (gdel) { e.preventDefault(); const tile = gdel.closest('div'); if (tile) tile.remove(); const gd = c3(); gd.galleryDeletedBy = gd.galleryDeletedBy || {}; const gpid = route.param || 'add'; gd.galleryDeletedBy[gpid] = (gd.galleryDeletedBy[gpid] || 0) + 1; save(); return; }
-  const up = e.target.closest('[data-img-upload]');
-  if (up) { e.preventDefault(); const f = $('#fd-img-file'); if (f) f.click(); return; }
-  const dtab = e.target.closest('[data-desktop-tab]');
-  if (dtab) { ui.desktopOrderTab = dtab.dataset.desktopTab; render(false); return; }
-  const arcBtn = e.target.closest('[data-arc]');
-  if (arcBtn) { ui.arcOpen = false; go(arcBtn.dataset.arc); return; }
-  if (e.target.id === 'fd-arc-backdrop') { ui.arcOpen = false; render(false); return; }
-  if (e.target.closest('#fd-plus-btn')) {
-    if (role() === 'viewer') { toast(t('noPermission', 'অনুমতি নেই')); return; }
-    buzz(6); ui.arcOpen = !ui.arcOpen; render(false); return;
-  }
-  if (e.target.closest('#fd-demo-btn')) {
-    S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); ui.courierSel = undefined; ui.courierSelMode = null;
-    S.session = { type:'owner', name:window.DEMO.shop.owner };
-    save(); startRealtime(); showSkeleton(() => go('home')); return;
-  }
-  if (e.target.closest('#fd-exit-demo')) {
-    if (await askConfirm(t('exitDemo') + '?')) {
-      S.session = null; S.mode = 'live'; ui.courierSel = undefined; ui.courierSelMode = null; save(); go('login');
-    } return;
-  }
-  const tab = e.target.closest('[data-login-tab]');
-  if (tab) { ui.loginTab = tab.dataset.loginTab; render(false); return; }
-  if (e.target.closest('[data-login-submit]')) {
-    e.preventDefault(); doLogin($('.fd-page')); return;
-  }
-  if (e.target.closest('[data-logout]')) { e.preventDefault(); doLogout(); return; }
-  const langBtn = e.target.closest('[data-lang]');
-  if (langBtn) {
-    if (S.lang !== langBtn.dataset.lang) {
-      S.lang = langBtn.dataset.lang; save(); render(false);
-    } return;
-  }
-  const orderTab = e.target.closest('[data-order-tab]');
-  if (orderTab) { ui.orderTab = orderTab.dataset.orderTab; render(false); return; }
-  const notifChip = e.target.closest('[data-notif-filter]');
-  if (notifChip) { ui.notifFilter = notifChip.dataset.notifFilter; render(false); return; }
-  if (e.target.closest('[data-mark-all]')) {
-    db().notifications.forEach(n => n.read = true); save(); render(false);
-    toast(t('allRead', 'সব পঠিত হয়েছে')); return;
-  }
-  const notif = e.target.closest('[data-notif-id]');
-  if (notif) {
-    const n = db().notifications.find(x => x.id === notif.dataset.notifId);
-    if (n) { n.read = true; save();
-      if (n.orderId) go('order-detail', n.orderId); else render(false); }
-    return;
-  }
-  const prod = e.target.closest('[data-product-id]');
-  if (prod) {
-    if (canManageProducts()) go('product-edit', prod.dataset.productId);
-    else toast(t('noPermission', 'অনুমতি নেই'));
-    return;
-  }
-  const act = e.target.closest('[data-order-action]');
-  if (act) {
-    const page = $('.fd-page');
-    const o = db().orders.find(x => x.id === page.dataset.orderId);
-    if (!o) return;
-    const a = act.dataset.orderAction;
-    if (a === 'call') { toast((t('calling', 'কল করা হচ্ছে')) + ' ' + maskPhone(o.phone)); return; }
-    if (a === 'sms') {
-      if (await askConfirm(t('sendSmsConfirm', 'ক্রেতাকে SMS পাঠাবেন?')))
-        toast(t('smsSent', 'SMS পাঠানো হয়েছে'));
-      return;
-    }
-    const flow = { confirmed:['pending'], shipped:['confirmed'], delivered:['shipped'], cancelled:['pending','confirmed'] };
-    if (flow[a] && !flow[a].includes(o.status)) {
-      toast(L('আগে আগের ধাপ শেষ করুন','Complete the previous step first'), 'error'); return;
-    }
-    const label = statusLabel(a);
-    if (!(await askConfirm(o.customer + ' — ' + label + '?', a === 'cancelled'))) return;
-    if (a === 'cancelled' && o.status !== 'cancelled')
-      o.items.forEach(it => { const p = prodById(it.pid); if (p) p.stock += numOf(it.qty); });
-    o.status = a; save(); render(false);
-    toast(label + ' ✓'.replace(' ✓',''));
-    return;
-  }
-  /* ---------- chunk3 actions ---------- */
-  const page = $('.fd-page');
-  const ds = e.target.closest('[data-go-plans],[data-plan-choose],[data-plan-cycle],' +
-    '[data-pay-method],[data-copy-number],[data-payment-submit],[data-report-range],' +
-    '[data-chat-send],[data-chat-quick],[data-ai-send],[data-ai-quick],' +
-    '[data-product-publish],[data-product-delete],[data-manual-order-create],' +
-    '[data-stock-delta],[data-stock-save],[data-coupon-create],[data-coupon-toggle],[data-coupon-delete],' +
-    '[data-customer-id],[data-inbox-filter],[data-incomplete-convert],' +
-    '[data-incomplete-dismiss],[data-delivery-save],[data-courier-save],' +
-    '[data-courier-add-save],[data-staff-add-toggle],[data-staff-add],' +
-    '[data-staff-role],[data-staff-save],[data-staff-reset],[data-staff-remove],' +
-    '[data-profile-save],[data-password-change],[data-notif-save],' +
-    '[data-sheets-open],[data-sheets-sync],[data-sheets-connect],[data-mcp-token],' +
-    '[data-mcp-approve],[data-mcp-reject],[data-health-run],[data-visitor-range],' +
-    '[data-admin-create],[data-admin-reset],[data-admin-toggle-active],' +
-    '[data-admin-save],[data-admin-settings-save],[data-faq-toggle],' +
-    '[data-support-msg],[data-admin-login-submit]');
-  if (ds) {
+/* Chunk-3 actions, extracted so every create/submit runs under the
+   double-submit guard (guarded) until its confirm window settles. */
+async function handleChunk3(ds, page, e) {
     const d = ds.dataset;
     if (d.adminLoginSubmit) { e.preventDefault(); doAdminLogin(page); return; }
     if (d.goPlans) { go('plans'); return; }
@@ -3274,12 +4448,17 @@ document.addEventListener('click', async e => {
     }
     if (d.payMethod) { ui.payMethod = d.payMethod; render(false); return; }
     if (d.copyNumber) {
-      try { await navigator.clipboard.writeText('017XX-XXXXXX'); } catch (err) {}
-      toast(t('numberCopied')); return;
+      toast(L('এটি ডেমো নম্বর — আসল নম্বর সেট করা হয়নি',
+              'Demo placeholder number — no real number set yet')); return;
     }
     if (d.paymentSubmit) {
       const trx = ($('#fd-trxid', page) || {}).value || '';
       if (!/^[A-Za-z0-9]{6,}$/.test(trx.trim())) { toast(t('paymentInvalid')); return; }
+      if ((c3().payments || []).some(x =>
+          x.trxId.toLowerCase() === trx.trim().toLowerCase())) {
+        toast(L('এই TrxID আগেই জমা হয়েছে','This TrxID was already submitted'), 'error');
+        return;
+      }
       const pay = { id:'pay' + Date.now(), plan:ui.payPlan, cycle:ui.planCycle,
         amount:Number(page.dataset.payAmount) || PLANS[ui.payPlan].monthly,
         method:ui.payMethod, trxId:trx.trim(), status:'pending', at:Date.now() };
@@ -3294,7 +4473,8 @@ document.addEventListener('click', async e => {
       const inp = $('#fd-chat-input', page);
       const text = d.chatQuick || (inp ? inp.value.trim() : '');
       if (!text) return;
-      th.messages.push({ from:'me', text, minsAgo:0 });
+      th.messages.push({ from:'me', text:text.slice(0, 2000), minsAgo:0 });
+      if (th.messages.length > 200) th.messages = th.messages.slice(-200);
       th.minsAgo = 0; th.unread = 0; save(); render(false);
       toast(t('saved')); return;
     }
@@ -3302,35 +4482,61 @@ document.addEventListener('click', async e => {
       const inp = $('#fd-ai-input', page);
       const text = d.aiQuick || (inp ? inp.value.trim() : '');
       if (!text) return;
-      c3().aiChat.push({ from:'me', text });
+      c3().aiChat.push({ from:'me', text:text.slice(0, 2000) });
       c3().aiChat.push({ from:'ai', text:aiReply(text) });
+      if (c3().aiChat.length > 100) c3().aiChat = c3().aiChat.slice(-100);
       save(); render(false); return;
     }
     if (d.productPublish) {
-      const name = (($('#fd-p-name', page) || {}).value || '').trim();
-      const price = numOf(($('#fd-p-price', page) || {}).value);
-      const sale = numOf(($('#fd-p-sale', page) || {}).value);
-      const stock = numOf(($('#fd-p-stock', page) || {}).value);
+      const nameEl = $('#fd-p-name', page), priceEl = $('#fd-p-price', page),
+            saleEl = $('#fd-p-sale', page), stockEl = $('#fd-p-stock', page);
+      const name = ((nameEl || {}).value || '').trim();
+      const priceRaw = ((priceEl || {}).value || '').trim();
+      const price = numOf(enDigits(priceRaw));
+      const sale = numOf(enDigits((saleEl || {}).value));
+      const stockRaw = ((stockEl || {}).value || '').trim();
+      const stock = numOf(enDigits(stockRaw));
       const desc = (($('#fd-p-desc', page) || {}).value || '').trim();
-      if (!name) { toast(t('nameRequired'), 'error'); return; }
-      if (!price) { toast(t('priceRequired'), 'error'); return; }
-      if (sale && sale >= price) { toast(t('salePriceError'), 'error'); return; }
+      [nameEl, priceEl, saleEl, stockEl].forEach(clearFieldError);
+      let firstBad = null;
+      const bad = (el, msg) => { fieldError(el, msg); if (!firstBad) firstBad = el; };
+      if (!name) bad(nameEl, t('nameRequired'));
+      if (!priceRaw || price <= 0) bad(priceEl, t('priceRequired'));
+      if (sale && price && sale >= price) bad(saleEl, t('salePriceError'));
+      if (stockRaw && stock < 0) bad(stockEl, L('স্টক ঋণাত্মক হতে পারে না', 'Stock cannot be negative'));
+      if (firstBad) {
+        firstBad.focus();
+        firstBad.scrollIntoView({ block:'center', behavior:'smooth' });
+        toast(L('লাল ঘরগুলো ঠিক করুন', 'Fix the highlighted fields'), 'error');
+        return;
+      }
+      if (!stockRaw) {
+        fieldWarn(stockEl, L('স্টক খালি — ০ ধরে পাবলিশ হবে', 'Stock is empty — will publish as 0'));
+        if (!(await askConfirm(L('স্টক ০ দিয়ে পাবলিশ করবেন?', 'Publish with 0 stock?')))) {
+          if (stockEl) stockEl.focus();
+          return;
+        }
+      }
       if (d.productPublish === 'edit') {
         const p = prodById(route.param);
-        if (p) Object.assign(p, { name, price, salePrice:sale, stock, desc, img:ui.productImage || p.img }); ui.productImage = null;
+        if (p) { const oldName = p.name; Object.assign(p, { name, price, salePrice:sale, stock, desc, img:ui.productImage || p.img }); syncStockNotification(p, oldName); } ui.productImage = null;
         save(); toast(t('productUpdated')); go('products'); return;
       }
       if (curPlan() === 'Free' && db().products.length >= 15) {
         toast(t('planLimitProducts')); go('plans'); return;
       }
-      db().products.unshift({ id:'p' + Date.now(), name, price, salePrice:sale,
+      const newProd = { id:'p' + Date.now(), sku:nextSku(), name, price, salePrice:sale,
         stock, category:'', color:'#FFE45C', desc, img:ui.productImage || '',
-        status:d.productPublish === 'draft' ? 'draft' : 'published' }); ui.productImage = null;
+        status:d.productPublish === 'draft' ? 'draft' : 'published' };
+      db().products.unshift(newProd); syncStockNotification(newProd);
+      ui.productImage = null;
       save(); toast(t('productAdded')); go('products'); return;
     }
     if (d.productDelete) {
       if (await askConfirm(t('confirmDelete'), true)) {
         db().products = db().products.filter(p => p.id !== route.param);
+        db().notifications = db().notifications.filter(n =>
+          !(n.type === 'stock' && n.productId === route.param));
         save(); toast(t('productDeleted')); go('products');
       } return;
     }
@@ -3340,36 +4546,56 @@ document.addEventListener('click', async e => {
       const address = (($('#fd-o-address', page) || {}).value || '').trim();
       const pid = ($('#fd-o-product', page) || {}).value;
       const p = prodById(pid);
-      const qty = Math.max(1, numOf(($('#fd-o-qty', page) || {}).value) || 1);
+      const qty = Math.max(1, Math.min(999, numOf(enDigits(($('#fd-o-qty', page) || {}).value)) || ui.manualQty || 1));
       [['#fd-o-name',name,L('ক্রেতার নাম দিন','Enter customer name')],['#fd-o-phone',phone,L('মোবাইল নম্বর দিন','Enter mobile number')],['#fd-o-address',address,L('ডেলিভারি ঠিকানা দিন','Enter delivery address')],['#fd-o-product',pid,L('পণ্য নির্বাচন করুন','Select a product')]].forEach(([sel,v,msg]) => {
         const el = $(sel, page); if (!el) return;
         el.classList.toggle('fd-field-error', !v);
         let hint = el.parentElement && el.parentElement.querySelector('.fd-inline-error');
         if (!v) {
-          if (!hint) { hint = document.createElement('p'); hint.className = 'fd-inline-error'; el.insertAdjacentElement('afterend', hint); }
+          if (!hint) { hint = document.createElement('p'); hint.className = 'fd-inline-error'; hint.id = el.id + '-error'; el.setAttribute('aria-describedby', hint.id); el.setAttribute('aria-invalid','true'); el.insertAdjacentElement('afterend', hint); }
           hint.textContent = msg;
         } else if (hint) hint.remove();
       });
       if (!name || !phone || !address || !p) { toast(t('fillRequired'), 'error'); return; }
-      const phoneDigits = phone.replace(/[^0-9]/g,'').replace(/^880/,'0');
+      const phoneDigits = normalizeBdPhone(phone) || '';
       const deliveryVal = numOf(($('#fd-o-delivery', page) || {}).value);
       if (deliveryVal < 0) { const el=$('#fd-o-delivery',page); if(el){el.classList.add('fd-field-error');el.focus();} toast(t('fillRequired'),'error'); return; }
-      if (!/^01[3-9][0-9]{8}$/.test(phoneDigits)) {
-        const el = $('#fd-o-phone', page); if (el) { el.classList.add('fd-field-error'); el.focus(); }
+      if (!phoneDigits) {
+        const el = $('#fd-o-phone', page); if (el) { el.classList.add('fd-field-error');
+          el.setAttribute('aria-invalid','true');
+          let hint = el.parentElement && el.parentElement.querySelector('.fd-inline-error');
+          if (!hint) { hint = document.createElement('p'); hint.className='fd-inline-error'; hint.id = el.id + '-error'; el.setAttribute('aria-describedby', hint.id); el.insertAdjacentElement('afterend', hint); }
+          hint.textContent = L('সঠিক মোবাইল নম্বর দিন (01XXXXXXXXX)','Enter a valid mobile number (01XXXXXXXXX)');
+          el.focus(); }
         toast(t('validPhone'), 'error'); return;
+      }
+      if (numOf(p.stock) <= 0 || p.stock < qty) {
+        const el = $('#fd-o-product', page);
+        if (el) { el.classList.add('fd-field-error'); el.focus(); }
+        toast(numOf(p.stock) <= 0 ? t('outOfStock') : t('notEnoughStock'), 'error');
+        return;
       }
       if (!(await askConfirm(t('confirmManualOrder') + ' ' + name + ' — ' +
           money(effPrice(p) * qty + numOf(($('#fd-o-delivery', page) || {}).value))))) return;
-      if (curPlan() === 'Free' && db().orders.length >= 60) {
+      if (curPlan() === 'Free' && ordersThisMonth() >= 60) {
         toast(t('planLimitOrders')); go('plans'); return;
       }
       if (p.stock < qty) { toast(t('notEnoughStock'), 'error'); return; }
-      p.stock -= qty;
-      const id = 'FD-' + (1043 + db().orders.length);
-      db().orders.unshift({ id, customer:name, phone, address, district:'',
-        status:'pending', minsAgo:0,
+      p.stock -= qty; syncStockNotification(p);
+      const id = nextOrderId();
+      const newOrder = { id, customer:name, phone:phoneDigits, address,
+        district: ui.manualZone === 'outside' ? '' : 'ঢাকা', zone: ui.manualZone || 'inside',
+        status:'confirmed', minsAgo:0, createdAt:Date.now(),
         items:[{ pid:p.id, name:p.name, price:effPrice(p), qty }],
-        delivery:numOf(($('#fd-o-delivery', page) || {}).value), assignedTo:null });
+        delivery:numOf(($('#fd-o-delivery', page) || {}).value), assignedTo:null,
+        stockTaken:true };
+      db().orders.unshift(newOrder);
+      const cu = ensureCustomer(newOrder);
+      bumpSales(newOrder, 1);
+      if (cu) { cu.orders = numOf(cu.orders) + 1; cu.lastDays = 0;
+        if (!cu.district) cu.district = newOrder.district; }
+      ui.orderTab = 'confirmed'; ui.desktopOrderTab = 'all';
+      ui.orderQuery = ''; ui.desktopOrderQuery = ''; ui.orderView = null;
       save(); toast(t('orderCreated')); go('orders'); return;
     }
     if (d.stockDelta) {
@@ -3395,7 +4621,7 @@ document.addEventListener('click', async e => {
       const changed = Object.keys(draft).filter(id => { const p=prodById(id); return p && draft[id] !== p.stock; });
       if (!changed.length) { toast(t('noStockChange')); return; }
       if (await askConfirm(t('saveConfirm'))) {
-        changed.forEach(id => { prodById(id).stock = draft[id]; });
+        changed.forEach(id => { const pr = prodById(id); pr.stock = draft[id]; syncStockNotification(pr); });
         ui.stockDraft = {}; save(); render(false); toast(t('stockSaved'));
       } else {
         ui.stockDraft = {}; render(false);
@@ -3406,7 +4632,12 @@ document.addEventListener('click', async e => {
       const code = (($('#fd-coupon-code', page) || {}).value || '').trim().toUpperCase();
       const value = numOf(($('#fd-coupon-value', page) || {}).value);
       const expiry = ($('#fd-coupon-expiry', page) || {}).value;
-      if (!code || !value) { toast(t('loginError'), 'error'); return; }
+      if (!code || !value || value < 1 || value > 100) {
+        toast(L('কোড ও ১–১০০% ছাড় দিন','Enter a code and 1-100% discount'), 'error'); return;
+      }
+      if (expiry && new Date(expiry).getTime() < Date.now() - 86400000) {
+        toast(L('মেয়াদের তারিখ পেরিয়ে গেছে','Expiry date is in the past'), 'error'); return;
+      }
       if (c3().coupons.some(cp => cp.code === code)) {
         toast(L('এই কোডটি আগেই আছে', 'This code already exists')); return;
       }
@@ -3417,6 +4648,10 @@ document.addEventListener('click', async e => {
     }
     if (d.couponToggle) {
       const cp = c3().coupons.find(x => x.id === d.couponToggle);
+      if (cp && !cp.active && numOf(cp.expiryDays) < 0) {
+        toast(L('মেয়াদ শেষ কুপন চালু করা যাবে না','An expired coupon cannot be reactivated'), 'error');
+        return;
+      }
       if (cp) { cp.active = !cp.active; save(); render(false); }
       return;
     }
@@ -3435,14 +4670,21 @@ document.addEventListener('click', async e => {
     if (d.incompleteConvert) {
       const x = c3().incomplete.find(v => v.id === d.incompleteConvert);
       if (x) {
-        if (curPlan() === 'Free' && db().orders.length >= 60) {
+        if (curPlan() === 'Free' && ordersThisMonth() >= 60) {
           toast(t('planLimitOrders')); go('plans'); return;
         }
-        db().orders.unshift({ id:'FD-' + (1043 + db().orders.length),
+        const ip = prodById(x.pid);
+        if (!ip || ip.stock < 1) { toast(t('outOfStock'), 'error'); return; }
+        const took = true;
+        ip.stock -= 1; syncStockNotification(ip);
+        const convOrder = { id:nextOrderId(), createdAt:Date.now(), stockTaken:took,
           customer:x.name, phone:x.phone, address:'', district:'',
-          status:'pending', minsAgo:0,
+          status:'pending', minsAgo:0, createdAt:Date.now(),
           items:[{ pid:x.pid, name:x.product, price:x.amount, qty:1 }],
-          delivery:c3().delivery.inside, assignedTo:null });
+          delivery:(c3().delivery.freeAbove && x.amount >= c3().delivery.freeAbove) ? 0 : c3().delivery.inside, assignedTo:null };
+        db().orders.unshift(convOrder);
+        const cu2 = ensureCustomer(convOrder);
+        if (cu2) { cu2.orders = numOf(cu2.orders) + 1; cu2.lastDays = 0; }
         c3().incomplete = c3().incomplete.filter(v => v.id !== x.id);
         save(); render(false); toast(t('incompleteConverted'));
       } return;
@@ -3453,17 +4695,35 @@ document.addEventListener('click', async e => {
     }
     if (d.deliverySave) {
       const dv = c3().delivery;
-      dv.inside = numOf(($('#fd-del-inside', page) || {}).value);
-      dv.outside = numOf(($('#fd-del-outside', page) || {}).value);
+      const inside = numOf(($('#fd-del-inside', page) || {}).value);
+      const outside = numOf(($('#fd-del-outside', page) || {}).value);
       const freeOn = ($('#fd-del-free-on', page) || {}).checked;
-      dv.freeAbove = freeOn ? numOf(($('#fd-del-free', page) || {}).value) : 0;
+      const freeAbove = freeOn ? numOf(($('#fd-del-free', page) || {}).value) : 0;
+      const rawVals = ['#fd-del-inside','#fd-del-outside','#fd-del-free']
+        .map(sel => numOf(($(sel, page) || {}).value));
+      if (rawVals.some(v => v < 0) || (freeOn && freeAbove <= 0)) {
+        toast(L('চার্জ ঋণাত্মক হতে পারে না','Charges cannot be negative'), 'error'); return;
+      }
+      dv.inside = inside; dv.outside = outside; dv.freeAbove = freeAbove;
+      dv.setByUser = true;
       save(); toast(t('deliverySaved')); return;
     }
     if (d.courierSave) {
       $$('input[type="password"]', page).forEach(i => { i.value = ''; });
       save(); toast(S.mode === 'demo' ? t('demoSimulated') : t('saved')); return;
     }
-    if (d.courierAddSave) { toast(S.mode === 'demo' ? t('demoSimulated') : t('courierAdded')); go('courier'); return; }
+    if (d.courierAddSave) {
+      const name = (($('#fd-ca-name', page) || {}).value || '').trim();
+      if (!name) { toast(L('কুরিয়ারের নাম দিন','Enter courier name'), 'error'); return; }
+      if (c3().couriers.some(cu => cu.name.toLowerCase() === name.toLowerCase())) {
+        toast(L('এই কুরিয়ার আগেই আছে','This courier already exists'), 'error'); return;
+      }
+      c3().couriers.push({ id:'cu' + Date.now(), name, on:true,
+        inside:Math.max(0, numOf(($('#fd-ca-inside', page) || {}).value)),
+        outside:Math.max(0, numOf(($('#fd-ca-outside', page) || {}).value)),
+        days:'1-3' });
+      save(); toast(t('courierAdded')); go('courier'); return;
+    }
     if (d.staffAddToggle) {
       const box = $('#fd-staff-add', page);
       if (box) { box.hidden = !box.hidden; if (!box.hidden) $('#fd-staff-name', box).focus(); }
@@ -3474,11 +4734,17 @@ document.addEventListener('click', async e => {
       const phone = (($('#fd-staff-phone', page) || {}).value || '').trim();
       const srole = ($('#fd-staff-role', page) || {}).value || 'handler';
       if (!name || !phone) { toast(t('loginError'), 'error'); return; }
+      const staffPhone = normalizeBdPhone(phone);
+      if (!staffPhone) { toast(t('validPhone'), 'error'); return; }
+      if (db().staff.some(x => normalizeBdPhone(x.phone) === staffPhone)) {
+        toast(L('এই নম্বরে স্টাফ আগেই আছে','Staff with this number already exists'), 'error');
+        return;
+      }
       if (curPlan() === 'Premium' && db().staff.length >= 5) {
         toast(L('Premium প্ল্যানে সর্বোচ্চ ৫ জন স্টাফ', 'Premium allows up to 5 staff')); return;
       }
-      db().staff.push({ id:'STF-' + String(db().staff.length + 1).padStart(2, '0'),
-        name, phone, role:srole });
+      db().staff.push({ id:nextStaffId(),
+        name, phone:staffPhone, role:srole, demoPassword:'demo1234' });
       save(); render(false); toast(t('staffAdded')); return;
     }
     if (d.staffRole) {
@@ -3495,7 +4761,12 @@ document.addEventListener('click', async e => {
         save(); toast(t('staffUpdated'));
       } return;
     }
-    if (d.staffReset) { toast(t('staffPasswordReset')); return; }
+    if (d.staffReset) {
+      const st = db().staff.find(x => x.id === page.dataset.staffId);
+      const pw = 'demo' + Math.floor(1000 + Math.random() * 9000);
+      if (st) { st.demoPassword = pw; save(); }
+      toast(t('staffPasswordReset').replace('{p}', pw)); return;
+    }
     if (d.staffRemove) {
       if (await askConfirm(t('confirmRemoveStaff'), true)) {
         db().staff = db().staff.filter(x => x.id !== page.dataset.staffId);
@@ -3533,9 +4804,10 @@ document.addEventListener('click', async e => {
     if (d.mcpApprove || d.mcpReject) {
       const id = d.mcpApprove || d.mcpReject;
       const dr = (c3().mcpDrafts || []).find(x => x.id === id);
-      if (dr && d.mcpApprove) db().products.unshift({ id:'p' + Date.now(),
+      if (dr && d.mcpApprove) { const np = { id:'p' + Date.now(), sku:nextSku(),
         name:dr.name, price:dr.price, salePrice:0, stock:dr.stock,
-        category:'', color:'#FFE45C', desc:'' });
+        category:'', color:'#FFE45C', desc:'' };
+        db().products.unshift(np); syncStockNotification(np); }
       c3().mcpDrafts = (c3().mcpDrafts || []).filter(x => x.id !== id);
       save(); render(false); toast(t('saved')); return;
     }
@@ -3547,12 +4819,15 @@ document.addEventListener('click', async e => {
       const phone = (($('#fd-ac-phone', page) || {}).value || '').trim();
       const plan = ($('#fd-ac-plan', page) || {}).value || 'Free';
       if (!shop || !owner) { toast(t('loginError'), 'error'); return; }
-      const id = 'SHOP-' + (4025 + adminClients().length);
+      const id = nextShopId();
       adminClients().unshift({ id, shop, owner, phone,
         plan:PLANS[plan] ? plan : 'Free', orders:0, active:true, joinedDays:0 });
       save(); toast(t('clientCreated')); go('admin-clients'); return;
     }
-    if (d.adminReset) { toast(t('staffPasswordReset')); return; }
+    if (d.adminReset) {
+      const pw = 'demo' + Math.floor(1000 + Math.random() * 9000);
+      toast(t('staffPasswordReset').replace('{p}', pw)); return;
+    }
     if (d.adminToggleActive) {
       const cl = adminClients().find(x => x.id === page.dataset.clientId);
       if (cl) { cl.active = !cl.active; save(); render(false);
@@ -3574,6 +4849,235 @@ document.addEventListener('click', async e => {
       return;
     }
     if (d.supportMsg) { toast(t('demoSimulated')); return; }
+}
+
+/* ---------- global events ---------- */
+document.addEventListener('click', async e => {
+  const bulkCheck = e.target.closest('[data-bulk-check]');
+  if (bulkCheck) {
+    e.preventDefault();
+    const oid = bulkCheck.dataset.bulkCheck;
+    if (bulkCheck.checked) ui.selectedOrders[oid] = true;
+    else delete ui.selectedOrders[oid];
+    render(false); return;
+  }
+  const orow = e.target.closest('[data-order-row]');
+  if (orow && !e.target.closest('a,button')) { go('order-detail', orow.dataset.orderRow); return; }
+  if (e.target.closest('[data-product-preview]')) {
+    e.preventDefault();
+    const nm = $('#fd-p-name'); const pr = $('#fd-p-price');
+    toast(L('প্রিভিউ: ','Preview: ') + ((nm && nm.value) || L('পণ্য','Product')) + ' • ' + money(Number(pr && pr.value) || 0));
+    return;
+  }
+  const gdel = e.target.closest('[data-gallery-delete]');
+  if (gdel) { e.preventDefault(); const tile = gdel.closest('div'); if (tile) tile.remove(); const gd = c3(); gd.galleryDeletedBy = gd.galleryDeletedBy || {}; const gpid = route.param || 'add'; gd.galleryDeletedBy[gpid] = (gd.galleryDeletedBy[gpid] || 0) + 1; save(); return; }
+  const up = e.target.closest('[data-img-upload]');
+  if (up) { e.preventDefault(); const f = $('#fd-img-file'); if (f) f.click(); return; }
+  const dtab = e.target.closest('[data-desktop-tab]');
+  if (dtab) { ui.desktopOrderTab = dtab.dataset.desktopTab; if (dtab.dataset.desktopTab !== 'all') ui.orderTab = dtab.dataset.desktopTab;
+    ui.selectedOrders = {}; render(false); return; }
+  const arcBtn = e.target.closest('[data-arc]');
+  if (arcBtn) { ui.arcOpen = false; go(arcBtn.dataset.arc); return; }
+  if (e.target.id === 'fd-arc-backdrop') { ui.arcOpen = false; render(false); return; }
+  if (e.target.closest('#fd-plus-btn')) {
+    if (role() === 'viewer') { toast(t('noPermission', 'অনুমতি নেই')); return; }
+    buzz(6); ui.arcOpen = !ui.arcOpen; render(false); return;
+  }
+  if (e.target.closest('#fd-demo-btn')) {
+    S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); ui.courierSel = undefined; ui.courierSelMode = null;
+      ui.stockDraft = {}; ui.selectedOrders = {}; ui.bulkMode = false; ui.orderView = null;
+    S.session = { type:'owner', name:window.DEMO.shop.owner };
+    save(); startRealtime(); showSkeleton(() => go('home')); return;
+  }
+  if (e.target.closest('#fd-exit-demo')) {
+    if (await askConfirm(t('exitDemo') + '?')) {
+      S.session = null; S.mode = 'live'; ui.courierSel = undefined; ui.courierSelMode = null;
+      ui.stockDraft = {}; ui.selectedOrders = {}; ui.bulkMode = false; ui.orderView = null; save(); go('login');
+    } return;
+  }
+  const tab = e.target.closest('[data-login-tab]');
+  if (tab) { ui.loginTab = tab.dataset.loginTab; render(false); return; }
+  const loginSubmit = e.target.closest('[data-login-submit]');
+  if (loginSubmit) {
+    e.preventDefault();
+    await guarded('login', loginSubmit, () => doLogin($('.fd-page'))); return;
+  }
+  const logoutBtn = e.target.closest('[data-logout]');
+  if (logoutBtn) { e.preventDefault();
+    await guarded('logout', logoutBtn, () => doLogout()); return; }
+  const langBtn = e.target.closest('[data-lang]');
+  if (langBtn) {
+    if (S.lang !== langBtn.dataset.lang) {
+      S.lang = langBtn.dataset.lang; save();
+      if (S.lang === 'en') ensureEnDict().then(() => render(false));
+      render(false);
+    } return;
+  }
+  const queueLink = e.target.closest('[data-queue-tab]');
+  if (queueLink) {
+    e.preventDefault();
+    ui.orderTab = queueLink.dataset.queueTab;
+    ui.desktopOrderTab = queueLink.dataset.queueTab;
+    ui.orderQuery = ''; ui.desktopOrderQuery = '';
+    ui.orderView = null; ui.selectedOrders = {};
+    if (route.name === 'orders') render(false); else go('orders');
+    return;
+  }
+  const searchReset = e.target.closest('[data-search-reset]');
+  if (searchReset) {
+    const kind = searchReset.dataset.searchReset;
+    if (kind === 'orders') { ui.orderQuery = ''; ui.orderView = null; }
+    if (kind === 'desktop') { ui.desktopOrderQuery = ''; ui.desktopOrderTab = 'all'; }
+    if (kind === 'products') ui.productQuery = '';
+    if (kind === 'customers') ui.customerQuery = '';
+    if (kind === 'global') {
+      const inp2 = $('#fd-global-search');
+      if (inp2) { inp2.value = ''; inp2.dispatchEvent(new Event('input')); inp2.focus(); }
+      return;
+    }
+    render(false); return;
+  }
+  const orderTab = e.target.closest('[data-order-tab]');
+  if (orderTab) { ui.orderTab = orderTab.dataset.orderTab; ui.desktopOrderTab = orderTab.dataset.orderTab;
+    ui.selectedOrders = {}; render(false); return; }
+  const notifChip = e.target.closest('[data-notif-filter]');
+  if (notifChip) { ui.notifFilter = notifChip.dataset.notifFilter; render(false); return; }
+  if (e.target.closest('[data-mark-all]')) {
+    db().notifications.forEach(n => n.read = true); save(); render(false);
+    toast(t('allRead', 'সব পঠিত হয়েছে')); return;
+  }
+  const notif = e.target.closest('[data-notif-id]');
+  if (notif) {
+    const n = db().notifications.find(x => x.id === notif.dataset.notifId);
+    if (n) { n.read = true; save();
+      if (n.orderId) go('order-detail', n.orderId); else render(false); }
+    return;
+  }
+  const viewBtn = e.target.closest('[data-order-view]');
+  if (viewBtn) { applyOrderView(viewBtn.dataset.orderView); return; }
+  const viewDel = e.target.closest('[data-view-delete]');
+  if (viewDel) {
+    db().savedViews = savedViews().filter(v => v.id !== viewDel.dataset.viewDelete);
+    if (ui.orderView === viewDel.dataset.viewDelete) ui.orderView = null;
+    save(); render(false); toast(t('deleted')); return;
+  }
+  if (e.target.closest('[data-view-save-toggle]')) {
+    const row = $('#fd-view-save-row');
+    if (row) { row.hidden = !row.hidden;
+      if (!row.hidden) { const inp = $('#fd-view-name', row); if (inp) inp.focus(); } }
+    return;
+  }
+  if (e.target.closest('[data-view-save]')) {
+    const inp = $('#fd-view-name');
+    const name = ((inp && inp.value) || '').trim() ||
+      statusLabel(ui.orderTab) + (ui.orderQuery ? ' • ' + ui.orderQuery : '');
+    if (savedViews().some(v => v.name === name)) {
+      toast(L('এই নামে ভিউ আগেই আছে','A view with this name exists'), 'error'); return;
+    }
+    const v = { id:'view' + Date.now(), name:name.slice(0, 40),
+                tab:ui.orderTab, query:ui.orderQuery };
+    savedViews().push(v); ui.orderView = v.id;
+    save(); render(false);
+    toast(L('ভিউ সেভ হয়েছে','View saved')); return;
+  }
+  if (e.target.closest('[data-bulk-toggle]')) {
+    ui.bulkMode = !ui.bulkMode;
+    if (!ui.bulkMode) ui.selectedOrders = {};
+    render(false); return;
+  }
+  const bulkAct = e.target.closest('[data-bulk-action]');
+  if (bulkAct) { guarded('bulk:' + bulkAct.dataset.bulkAction, bulkAct,
+    () => bulkOrderAction(bulkAct.dataset.bulkAction)); return; }
+  if (e.target.closest('[data-bulk-clear]')) {
+    ui.selectedOrders = {}; render(false); return;
+  }
+  if (e.target.closest('[data-checklist-dismiss]')) {
+    db().checklistDismissed = true; save(); render(false); return;
+  }
+  if (e.target.closest('[data-hydrate-retry]')) { render(false); return; }
+  if (e.target.closest('[data-print-invoice]')) { printInvoice(); return; }
+  if (e.target.closest('[data-global-search]')) { openGlobalSearch(); return; }
+  const copyPhone = e.target.closest('[data-copy-phone]');
+  if (copyPhone) {
+    try { await navigator.clipboard.writeText(copyPhone.dataset.copyPhone); }
+    catch (err) { /* clipboard unavailable: still show the number */ }
+    toast(L('নম্বর কপি হয়েছে: ', 'Number copied: ') + copyPhone.dataset.copyPhone);
+    return;
+  }
+  if (e.target.closest('[data-no-permission]')) {
+    toast(t('noPermission', 'অনুমতি নেই'), 'error'); return;
+  }
+  const prod = e.target.closest('[data-product-id]');
+  if (prod) {
+    if (canManageProducts()) go('product-edit', prod.dataset.productId);
+    else toast(t('noPermission', 'অনুমতি নেই'));
+    return;
+  }
+  const act = e.target.closest('[data-order-action]');
+  if (act) {
+    const page = $('.fd-page');
+    const o = db().orders.find(x => x.id === page.dataset.orderId);
+    if (!o) return;
+    const a = act.dataset.orderAction;
+    if (a === 'call') {
+      if (role() === 'viewer') { toast(t('noPermission', 'অনুমতি নেই'), 'error'); return; }
+      location.href = 'tel:' + o.phone.replace(/[^0-9+]/g, ''); return;
+    }
+    if (a === 'sms') {
+      if (await askConfirm(t('sendSmsConfirm', 'ক্রেতাকে SMS পাঠাবেন?')))
+        toast(t('smsSent', 'SMS পাঠানো হয়েছে'));
+      return;
+    }
+    if (role() === 'viewer') { toast(t('noPermission', 'অনুমতি নেই'), 'error'); return; }
+    if (ORDER_FLOW[a] && !ORDER_FLOW[a].includes(o.status)) {
+      toast(L('আগে আগের ধাপ শেষ করুন','Complete the previous step first'), 'error'); return;
+    }
+    const label = statusLabel(a);
+    await guarded('order:' + o.id + ':' + a, act, async () => {
+      if (a === 'cancelled') {
+        /* destructive: keep the confirmation window */
+        if (!(await askConfirm(o.customer + ' — ' + label + '?', true))) return;
+        setOrderStatus(o, a); save(); render(false); toast(label);
+        return;
+      }
+      /* reversible steps apply at once with an undo toast */
+      const prev = setOrderStatus(o, a); save(); render(false);
+      toast(label, { actionLabel: L('ফিরিয়ে নিন', 'Undo'), onAction: () => {
+        setOrderStatus(o, prev); save(); render(false);
+        toast(L('আগের অবস্থায় ফেরানো হয়েছে', 'Reverted'));
+      } });
+    });
+    return;
+  }
+  /* ---------- chunk3 actions ---------- */
+  const page = $('.fd-page');
+  const ds = e.target.closest('[data-go-plans],[data-plan-choose],[data-plan-cycle],' +
+    '[data-pay-method],[data-copy-number],[data-payment-submit],[data-report-range],' +
+    '[data-chat-send],[data-chat-quick],[data-ai-send],[data-ai-quick],' +
+    '[data-product-publish],[data-product-delete],[data-manual-order-create],' +
+    '[data-stock-delta],[data-stock-save],[data-coupon-create],[data-coupon-toggle],[data-coupon-delete],' +
+    '[data-customer-id],[data-inbox-filter],[data-incomplete-convert],' +
+    '[data-incomplete-dismiss],[data-delivery-save],[data-courier-save],' +
+    '[data-courier-add-save],[data-staff-add-toggle],[data-staff-add],' +
+    '[data-staff-role],[data-staff-save],[data-staff-reset],[data-staff-remove],' +
+    '[data-profile-save],[data-password-change],[data-notif-save],' +
+    '[data-sheets-open],[data-sheets-sync],[data-sheets-connect],[data-mcp-token],' +
+    '[data-mcp-approve],[data-mcp-reject],[data-health-run],[data-visitor-range],' +
+    '[data-admin-create],[data-admin-reset],[data-admin-toggle-active],' +
+    '[data-admin-save],[data-admin-settings-save],[data-faq-toggle],' +
+    '[data-support-msg],[data-admin-login-submit]');
+  if (ds) {
+    const CREATE_KEYS = ['paymentSubmit','chatSend','aiSend','productPublish',
+      'manualOrderCreate','stockSave','couponCreate','incompleteConvert',
+      'courierAddSave','staffAdd','adminCreate','mcpApprove','adminLoginSubmit',
+      'productDelete','couponDelete','staffRemove','deliverySave','courierSave',
+      'profileSave','passwordChange','notifSave','staffSave','adminSave',
+      'adminSettingsSave'];
+    const ck = CREATE_KEYS.find(k => ds.dataset[k] !== undefined);
+    if (ck) await guarded('create:' + ck, ds,
+      () => handleChunk3(ds, page, e));
+    else await handleChunk3(ds, page, e);
+    return;
   }
   /* generic Stitch buttons: save/delete/confirm words get confirmation,
      other dead buttons give feedback instead of silence */
@@ -3620,6 +5124,12 @@ document.addEventListener('change', async e => {
     if (cu) { cu.on = e.target.checked; save(); }
     toast(e.target.checked ? t('ruleOn') : t('ruleOff')); return;
   }
+  if (cd.sheetsOpt !== undefined) {
+    const sh = c3().sheets;
+    sh.opts = Array.isArray(sh.opts) ? sh.opts : [true, true, true];
+    sh.opts[Number(cd.sheetsOpt)] = e.target.checked;
+    save(); toast(t('saved')); return;
+  }
   if (cd.notifPref) {
     c3().notifPrefs[cd.notifPref] = e.target.checked; save();
     toast(t('saved')); return;
@@ -3654,8 +5164,10 @@ document.addEventListener('change', async e => {
 document.addEventListener('submit', e => {
   e.preventDefault();
   const form = e.target;
-  if (route.name === 'admin-login') { doAdminLogin($('.fd-page')); return; }
-  if (form.dataset.loginForm) { doLogin($('.fd-page')); return; }
+  if (route.name === 'admin-login') {
+    guarded('login', form, () => doAdminLogin($('.fd-page'))); return; }
+  if (form.dataset.loginForm) {
+    guarded('login', form, () => doLogin($('.fd-page'))); return; }
   const btn = form.querySelector('[data-manual-order-create],[data-product-publish]');
   if (btn) btn.click();
 });
@@ -3688,9 +5200,6 @@ document.addEventListener('focusout', () => {
   setTimeout(() => { const a=document.activeElement; const tl=a&&(a.tagName==='TEXTAREA'||a.tagName==='SELECT'||(a.tagName==='INPUT'&&['text','search','tel','email','number','password','date',''].includes(a.type))); if (!tl)
     document.body.classList.remove('fd-kb'); }, 60);
 });
-document.addEventListener('contextmenu', e => {
-  if (!e.target.closest('input,textarea,[contenteditable]')) e.preventDefault();
-});
 document.addEventListener('dragstart', e => {
   if (e.target.tagName === 'IMG') e.preventDefault();
 });
@@ -3699,7 +5208,8 @@ document.addEventListener('dragstart', e => {
 /* ---------- pull-to-refresh (brand spinner) ---------- */
 (function ptr(){
   const el=document.createElement('div'); el.className='fd-ptr';
-  el.innerHTML='<span class="material-symbols-outlined">sync</span>';
+  el.setAttribute('aria-hidden','true');
+  el.innerHTML='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   document.body.appendChild(el);
   let startY=null,pull=0,refreshing=false;
   document.addEventListener('touchstart',e=>{
@@ -3707,18 +5217,18 @@ document.addEventListener('dragstart', e => {
   document.addEventListener('touchmove',e=>{
     if(startY===null||refreshing) return;
     pull=Math.max(0,(e.touches[0].clientY-startY)*0.45);
-    if(pull>4){ el.style.opacity=Math.min(1,pull/60);
+    if(pull>4){ el.style.visibility='visible'; el.style.opacity=Math.min(1,pull/60);
       el.style.transform=`translate(-50%,${Math.min(pull,84)-70}px) rotate(${pull*2.4}deg)`; }
   },{passive:true});
   document.addEventListener('touchend',()=>{
     if(startY===null) return; startY=null;
     if(pull>90&&!refreshing){ refreshing=true; buzz(6);
-      el.classList.add('spinning'); el.style.opacity='1';
+      el.classList.add('spinning'); el.style.visibility='visible'; el.style.opacity='1';
       el.style.transform='translate(-50%,14px)';
       setTimeout(()=>{ render(false);
-        el.classList.remove('spinning'); el.style.opacity='0';
+        el.classList.remove('spinning'); el.style.opacity='0'; el.style.visibility='hidden';
         el.style.transform='translate(-50%,-70px)'; refreshing=false; },750);
-    } else { el.style.opacity='0'; el.style.transform='translate(-50%,-70px)'; }
+    } else { el.style.opacity='0'; el.style.visibility='hidden'; el.style.transform='translate(-50%,-70px)'; }
     pull=0;
   },{passive:true});
 })();
@@ -3728,18 +5238,7 @@ let rtSocket=null, rtTimer=null;
 async function startRealtime(){
   stopRealtime();
   if(!S.session) return;
-  if(S.mode==='demo'){
-    /* simulated live sync so demo feels alive */
-    rtTimer=setTimeout(function tick(){
-      if(S.mode!=='demo'||!S.session) return;
-      const n={id:'rt'+Date.now(),type:'order',title:'FD-'+(1043+Math.floor(Math.random()*40)),
-        body:S.lang==='en'?'New order received (demo sync)':'নতুন অর্ডার এসেছে (ডেমো সিঙ্ক)',
-        minsAgo:0,read:false,orderId:null};
-      db().notifications.unshift(n); save();
-      rtTimer=setTimeout(tick,600000);
-    },600000);
-    return;
-  }
+  if(S.mode==='demo') return; /* demo: no fabricated sync notifications */
   try{
     const r=await fetch('/api/config',{headers:{accept:'application/json'}});
     if(!r.ok) return;
@@ -3784,11 +5283,18 @@ function stopRealtime(){
   const bootStart=Date.now();
   const r = parseHash();
   if (r && routeAllowed(r.name)) route = r;
-  else {
+  else if (r && !ROUTE_SCREEN[r.name]) {
+    route = { name:'not-found', param: r.name };
+  } else if (!r && location.hash.startsWith('#/') && location.hash.length > 2) {
+    route = { name:'not-found', param: location.hash.slice(2) };
+  } else {
     route = { name: S.session ? 'home' : 'login', param: null };
     history.replaceState(null, '', '#/' + route.name);
   }
   render(false);
+  if (S.lang === 'en') ensureEnDict().then(() => render(false));
+  if (S.mode === 'live' && S.session && window.FluctuateAuth)
+    window.FluctuateAuth.refresh().then(ok => { if (ok) startRealtime(); });
   startRealtime();
   const wait=Math.max(0,350-(Date.now()-bootStart));
   setTimeout(()=>{ bootEl.classList.add('done');
@@ -3799,8 +5305,9 @@ document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const map = { h:'home', o:'orders', p:'products', m:'menu', s:'settings', n:'notifications' };
   if (e.key === '/') {
-    const inp = document.querySelector('input[type="search"]');
-    if (inp) { e.preventDefault(); inp.focus(); }
+    e.preventDefault();
+    const inp = document.querySelector('.fd-page input[type="search"]');
+    if (inp) inp.focus(); else if (S.session) openGlobalSearch();
   } else if (map[e.key.toLowerCase()] && S.session) go(map[e.key.toLowerCase()]);
   else if (e.key === '?') toast(L('শর্টকাট: H হোম • O অর্ডার • P পণ্য • M মেনু • / খুঁজুন','Shortcuts: H Home • O Orders • P Products • M Menu • / Search'));
 });

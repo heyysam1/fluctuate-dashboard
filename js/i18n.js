@@ -20,7 +20,7 @@ window.I18N = {
     confirmPending: 'নিশ্চিতকরণ বাকি', confirmPendingSub: 'ক্রেতার কল বা মেসেজ অপেক্ষমাণ',
     websiteUsers: 'ওয়েবসাইট ইউজার', newToday: 'আজ নতুন',
     recentOrders: 'সাম্প্রতিক অর্ডার', seeAll: 'সব দেখুন',
-    lowStock: 'স্টক কম', lowStockSub: '{n}টি পণ্যের স্টক প্রায় শেষ',
+    lowStock: 'কম স্টক', lowStockSub: '{n}টি পণ্যের স্টক প্রায় শেষ',
     ordersTitle: 'অর্ডার তালিকা', ordersSub: 'আজ মোট {n}টি অর্ডার',
     all: 'সব', pending: 'পেন্ডিং', confirmed: 'কনফার্মড', shipped: 'শিপড',
     delivered: 'ডেলিভার্ড', cancelled: 'বাতিল',
@@ -73,7 +73,11 @@ window.I18N = {
     menuTitle: 'মেনু', customers: 'কাস্টমার', reports: 'রিপোর্ট', automation: 'অটোমেশন',
     courier: 'কুরিয়ার', inbox: 'ইনবক্স', coupons: 'কুপন', staff: 'স্টাফ',
     help: 'সাহায্য', subscription: 'সাবস্ক্রিপশন',
-    taka: '৳', daysAgo: 'দিন আগে', staffNotFound: 'স্টাফ আইডি পাওয়া যায়নি', notEnoughStock: 'পর্যাপ্ত স্টক নেই', salePriceError: 'অফার দাম মূল দামের চেয়ে কম হতে হবে', areYouSure: 'আপনি কি নিশ্চিত?', yesConfirm: 'হ্যাঁ, নিশ্চিত', noCancel: 'না, বাতিল', confirmCancel: 'অর্ডারটি বাতিল করবেন?', confirmDelete: 'পণ্যটি মুছে ফেলবেন?'
+    taka: '৳', daysAgo: 'দিন আগে', staffNotFound: 'স্টাফ আইডি পাওয়া যায়নি', notEnoughStock: 'পর্যাপ্ত স্টক নেই', salePriceError: 'অফার দাম মূল দামের চেয়ে কম হতে হবে', areYouSure: 'আপনি কি নিশ্চিত?', yesConfirm: 'হ্যাঁ, নিশ্চিত', noCancel: 'না, বাতিল', confirmCancel: 'অর্ডারটি বাতিল করবেন?', confirmDelete: 'পণ্যটি মুছে ফেলবেন?',
+    confirmManualOrder: 'অর্ডার তৈরি করবেন?', fillRequired: 'লাল ঘরগুলো পূরণ করুন',
+    validPhone: 'সঠিক মোবাইল নম্বর দিন', saveStock: 'স্টক সেভ করুন',
+    stockSaved: 'স্টক সেভ হয়েছে', noStockChange: 'স্টকে কোনো পরিবর্তন হয়নি',
+    imageAdded: 'ছবি যোগ হয়েছে', clearSearch: 'খোঁজা মুছুন', resetFilters: 'সব দেখুন'
   },
   en: {
     tagline: 'All your shop orders and sales in one place',
@@ -93,7 +97,7 @@ window.I18N = {
     confirmPending: 'Confirmation Pending', confirmPendingSub: 'Waiting for customer call or message',
     websiteUsers: 'Website Users', newToday: 'new today',
     recentOrders: 'Recent Orders', seeAll: 'See all',
-    lowStock: 'Low Stock', lowStockSub: '{n} products are almost out of stock',
+    lowStock: 'Low stock', lowStockSub: '{n} products are almost out of stock',
     ordersTitle: 'Orders', ordersSub: 'Total {n} orders today',
     all: 'All', pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped',
     delivered: 'Delivered', cancelled: 'Cancelled',
@@ -146,7 +150,11 @@ window.I18N = {
     menuTitle: 'Menu', customers: 'Customers', reports: 'Reports', automation: 'Automation',
     courier: 'Courier', inbox: 'Inbox', coupons: 'Coupons', staff: 'Staff',
     help: 'Help', subscription: 'Subscription',
-    taka: '৳', daysAgo: 'days ago', staffNotFound: 'Staff ID not found', notEnoughStock: 'Not enough stock', salePriceError: 'Sale price must be less than price', areYouSure: 'Are you sure?', yesConfirm: 'Yes, confirm', noCancel: 'No, cancel', confirmCancel: 'Cancel this order?', confirmDelete: 'Delete this product?'
+    taka: '৳', daysAgo: 'days ago', staffNotFound: 'Staff ID not found', notEnoughStock: 'Not enough stock', salePriceError: 'Sale price must be less than price', areYouSure: 'Are you sure?', yesConfirm: 'Yes, confirm', noCancel: 'No, cancel', confirmCancel: 'Cancel this order?', confirmDelete: 'Delete this product?',
+    confirmManualOrder: 'Create this order?', fillRequired: 'Fill the highlighted fields',
+    validPhone: 'Enter a valid mobile number', saveStock: 'Save stock',
+    stockSaved: 'Stock saved', noStockChange: 'No stock change',
+    imageAdded: 'Image added', clearSearch: 'Clear search', resetFilters: 'Show all'
   }
 };
 
@@ -179,13 +187,13 @@ Object.assign(window.I18N.bn, {
   noSalesSub: 'অর্ডার কনফার্ম হলে রিপোর্ট এখানে দেখা যাবে।', dayShort: 'দিন',
   automationTitle: 'অটোমেশন', automationSub: 'অর্ডারের মেসেজ নিজে নিজে যাবে',
   autoLog: 'অটোমেশন লগ', autoLogSub: 'সর্বশেষ পাঠানো মেসেজগুলো',
-  ruleConfirmWa: 'অর্ডার কনফার্মে WhatsApp মেসেজ', ruleShipSms: 'শিপ হলে SMS',
+  ruleConfirmWa: 'অর্ডার কনফার্মে WhatsApp মেসেজ', ruleShipSms: 'শিপ হলে বার্তা',
   ruleDeliveredWa: 'ডেলিভারি হলে ধন্যবাদ মেসেজ', ruleAbandoned: 'অসম্পূর্ণ অর্ডারে রিমাইন্ডার',
   ruleLowStock: 'স্টক কমলে অ্যালার্ট', ruleReviewReq: 'ডেলিভারির পর রিভিউ চাওয়া',
   testRun: 'টেস্ট পাঠান', testSent: 'টেস্ট মেসেজ পাঠানো হয়েছে', sent: 'পাঠানো হয়েছে', failed: 'ব্যর্থ',
   noAutoLog: 'এখনো কোনো মেসেজ যায়নি', noAutoLogSub: 'রুল চালু করলে লগ এখানে দেখা যাবে।',
   ruleOn: 'রুল চালু হয়েছে', ruleOff: 'রুল বন্ধ হয়েছে',
-  courierTitle: 'কুরিয়ার', courierSettings: 'কুরিয়ার সেটিংস', shipments: 'শিপমেন্ট ও ট্র্যাকিং',
+  courierTitle: 'কুরিয়ার', courierSettings: 'কুরিয়ার সেটিংস', shipments: 'শিপমেন্ট ও ট্র্যাকিং', incomplete: 'অসম্পূর্ণ অর্ডার', visitors: 'ভিজিটর অ্যানালিটিক্স', sheets: 'গুগল শিট সিঙ্ক', productEditSub: 'সম্পূর্ণ তথ্য ও ভ্যারিয়েশন', autoLog: 'অটোমেশন লগ',
   customCourier: 'নিজস্ব কুরিয়ার যোগ করুন', courierName: 'কুরিয়ারের নাম',
   insideDhaka: 'ঢাকার ভিতরে চার্জ (৳)', outsideDhaka: 'ঢাকার বাইরে চার্জ (৳)',
   deliveryTime: 'ডেলিভারির সময়', daysUnit: 'দিন', addCourier: 'কুরিয়ার যোগ করুন',
@@ -324,13 +332,13 @@ Object.assign(window.I18N.en, {
   noSalesSub: 'Reports will appear here once orders are confirmed.', dayShort: 'Day',
   automationTitle: 'Automation', automationSub: 'Order messages sent automatically',
   autoLog: 'Automation Log', autoLogSub: 'Most recently sent messages',
-  ruleConfirmWa: 'WhatsApp on order confirm', ruleShipSms: 'SMS when shipped',
+  ruleConfirmWa: 'WhatsApp on order confirm', ruleShipSms: 'Message when shipped',
   ruleDeliveredWa: 'Thank-you message on delivery', ruleAbandoned: 'Reminder for incomplete orders',
   ruleLowStock: 'Low stock alert', ruleReviewReq: 'Ask for review after delivery',
   testRun: 'Send Test', testSent: 'Test message sent', sent: 'Sent', failed: 'Failed',
   noAutoLog: 'No messages sent yet', noAutoLogSub: 'Turn on a rule and the log will appear here.',
   ruleOn: 'Rule turned on', ruleOff: 'Rule turned off',
-  courierTitle: 'Courier', courierSettings: 'Courier Settings', shipments: 'Shipments & Tracking',
+  courierTitle: 'Courier', courierSettings: 'Courier Settings', shipments: 'Shipments & Tracking', incomplete: 'Incomplete Orders', visitors: 'Visitor Analytics', sheets: 'Google Sheets Sync', productEditSub: 'Full details & variations', autoLog: 'Automation Log',
   customCourier: 'Add Custom Courier', courierName: 'Courier Name',
   insideDhaka: 'Inside Dhaka charge (৳)', outsideDhaka: 'Outside Dhaka charge (৳)',
   deliveryTime: 'Delivery Time', daysUnit: 'days', addCourier: 'Add Courier',
@@ -440,4 +448,20 @@ Object.assign(window.I18N.en, {
   checkCheckout: 'Checkout working', checkImages: 'Image sizes optimized', checkBackup: 'Backups enabled',
   checkOk: 'OK', checkFix: 'Needs fixing', notChecked: 'Not checked yet',
   demoSimulated: 'Demo — live data arrives with the real backend'
+});
+Object.assign(window.I18N.bn, {
+  noPermission:'অনুমতি নেই', addNew:'নতুন যোগ করুন', stockOut:'স্টক শেষ',
+  noNotifications:'কোনো নোটিফিকেশন নেই', logoutConfirm:'লগআউট করবেন?',
+  allRead:'সব পঠিত হয়েছে', sendSmsConfirm:'ক্রেতাকে SMS পাঠাবেন?',
+  deleted:'মুছে ফেলা হয়েছে', darkMode:'ডার্ক মোড', lightMode:'লাইট মোড',
+  on:'চালু হয়েছে', off:'বন্ধ হয়েছে', saveConfirm:'পরিবর্তন সেভ করবেন?',
+  refreshed:'রিফ্রেশ হয়েছে', callingCustomer:'কল করা হচ্ছে'
+});
+Object.assign(window.I18N.en, {
+  noPermission:'No permission', addNew:'Add new', stockOut:'Out of stock',
+  noNotifications:'No notifications', logoutConfirm:'Log out?',
+  allRead:'All marked read', sendSmsConfirm:'Send SMS to the customer?',
+  deleted:'Deleted', darkMode:'Dark mode', lightMode:'Light mode',
+  on:'Turned on', off:'Turned off', saveConfirm:'Save changes?',
+  refreshed:'Refreshed', callingCustomer:'Calling'
 });
