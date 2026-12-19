@@ -704,7 +704,7 @@ async function doLogin(root) {
     if (!staff || !pass) { toast(t('loginError')); return; }
     if (S.mode !== 'demo') { S.mode = 'demo'; S.dbs.demo = clone(window.DEMO); }
     S.session = { type:'staff', name:staff.name, role:staff.role, staffId:staff.id };
-    save(); showSkeleton(() => go('home'));
+    save(); startRealtime(); showSkeleton(() => go('home'));
     return;
   }
   if (!idVal || !pass) { toast(t('loginError')); return; }
@@ -726,7 +726,7 @@ async function doLogin(root) {
 async function doLogout() {
   if (!(await askConfirm(t('logoutConfirm', 'লগআউট করবেন?'), true))) return;
   if (window.FluctuateAuth) window.FluctuateAuth.signOut();
-  S.session = null;
+  stopRealtime(); S.session = null;
   if (S.mode === 'demo') S.mode = 'live';
   save(); go('login');
 }
@@ -743,7 +743,7 @@ document.addEventListener('click', async e => {
   if (e.target.closest('#fd-demo-btn')) {
     S.mode = 'demo'; S.dbs.demo = clone(window.DEMO);
     S.session = { type:'owner', name:window.DEMO.shop.owner };
-    save(); showSkeleton(() => go('home')); return;
+    save(); startRealtime(); showSkeleton(() => go('home')); return;
   }
   if (e.target.closest('#fd-exit-demo')) {
     if (await askConfirm(t('exitDemo') + '?')) {
@@ -850,8 +850,94 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => { render(false); }, 220);
 });
 
+
+/* ---------- pull-to-refresh (brand spinner) ---------- */
+(function ptr(){
+  const el=document.createElement('div'); el.className='fd-ptr';
+  el.innerHTML='<span class="material-symbols-outlined">sync</span>';
+  document.body.appendChild(el);
+  let startY=null,pull=0,refreshing=false;
+  document.addEventListener('touchstart',e=>{
+    if(window.scrollY<=0&&!refreshing) startY=e.touches[0].clientY; },{passive:true});
+  document.addEventListener('touchmove',e=>{
+    if(startY===null||refreshing) return;
+    pull=Math.max(0,(e.touches[0].clientY-startY)*0.45);
+    if(pull>4){ el.style.opacity=Math.min(1,pull/60);
+      el.style.transform=`translate(-50%,${Math.min(pull,84)-70}px) rotate(${pull*2.4}deg)`; }
+  },{passive:true});
+  document.addEventListener('touchend',()=>{
+    if(startY===null) return; startY=null;
+    if(pull>64&&!refreshing){ refreshing=true; buzz(6);
+      el.classList.add('spinning'); el.style.opacity='1';
+      el.style.transform='translate(-50%,14px)';
+      setTimeout(()=>{ render(false); toast(t('refreshed','রিফ্রেশ হয়েছে'));
+        el.classList.remove('spinning'); el.style.opacity='0';
+        el.style.transform='translate(-50%,-70px)'; refreshing=false; },750);
+    } else { el.style.opacity='0'; el.style.transform='translate(-50%,-70px)'; }
+    pull=0;
+  },{passive:true});
+})();
+
+/* ---------- realtime sync: Supabase Realtime (live) / simulated (demo) ---------- */
+let rtSocket=null, rtTimer=null;
+async function startRealtime(){
+  stopRealtime();
+  if(!S.session) return;
+  if(S.mode==='demo'){
+    /* simulated live sync so demo feels alive */
+    rtTimer=setTimeout(function tick(){
+      if(S.mode!=='demo'||!S.session) return;
+      const n={id:'rt'+Date.now(),type:'order',title:'FD-'+(1043+Math.floor(Math.random()*40)),
+        body:S.lang==='en'?'New order received (demo sync)':'নতুন অর্ডার এসেছে (ডেমো সিঙ্ক)',
+        minsAgo:0,read:false,orderId:null};
+      db().notifications.unshift(n); save();
+      toast(n.body); if(route.name==='notifications'||route.name==='home') render(false);
+      rtTimer=setTimeout(tick,120000);
+    },90000);
+    return;
+  }
+  try{
+    const r=await fetch('/api/config',{headers:{accept:'application/json'}});
+    if(!r.ok) return;
+    const cfg=await r.json();
+    if(!cfg.supabaseUrl||!cfg.supabaseAnonKey) return;
+    const token=sessionStorage.getItem('fluctuate-access-token');
+    const wsUrl=cfg.supabaseUrl.replace('https://','wss://')+
+      '/realtime/v1/websocket?apikey='+encodeURIComponent(cfg.supabaseAnonKey)+'&vsn=1.0.0';
+    rtSocket=new WebSocket(wsUrl);
+    let ref=0;
+    const send=(topic,event,payload)=>rtSocket.readyState===1&&
+      rtSocket.send(JSON.stringify({topic,event,payload,ref:String(++ref)}));
+    rtSocket.onopen=()=>{
+      ['orders','products','notifications'].forEach(table=>{
+        send('realtime:public:'+table,'phx_join',{config:{broadcast:{self:false},
+          presence:{key:''},postgres_changes:[{event:'*',schema:'public',table}]},
+          access_token:token||cfg.supabaseAnonKey});
+      });
+      rtTimer=setInterval(()=>send('phoenix','heartbeat',{}),25000);
+    };
+    rtSocket.onmessage=ev=>{
+      try{ const m=JSON.parse(ev.data);
+        if(m.event==='postgres_changes'){
+          toast(S.lang==='en'?'Live update received':'লাইভ আপডেট এসেছে');
+          render(false);
+        } }catch(e){}
+    };
+    rtSocket.onclose=()=>{ rtSocket=null; };
+  }catch(e){ /* backend not configured yet: app keeps working locally */ }
+}
+function stopRealtime(){
+  if(rtTimer){ clearTimeout(rtTimer); clearInterval(rtTimer); rtTimer=null; }
+  if(rtSocket){ try{rtSocket.close();}catch(e){} rtSocket=null; }
+}
+
 /* ---------- boot: restore route from hash (refresh keeps page) ---------- */
 (function boot() {
+  const bootEl=document.createElement('div'); bootEl.className='fd-boot';
+  bootEl.innerHTML='<div class="fd-boot-logo"><img src="assets/img/fs-logo.png" alt="FS"></div>'+
+    '<div class="fd-boot-name">Fluctuate Dashboard</div><div class="fd-boot-bar"><i></i></div>';
+  document.body.appendChild(bootEl);
+  const bootStart=Date.now();
   const r = parseHash();
   if (r && routeAllowed(r.name)) route = r;
   else {
@@ -859,5 +945,9 @@ window.addEventListener('resize', () => {
     history.replaceState(null, '', '#/' + route.name);
   }
   render(false);
+  startRealtime();
+  const wait=Math.max(0,650-(Date.now()-bootStart));
+  setTimeout(()=>{ bootEl.classList.add('done');
+    setTimeout(()=>bootEl.remove(),480); },wait);
 })();
 })();
