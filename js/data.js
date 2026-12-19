@@ -9,14 +9,14 @@ window.DEMO = {
     { id: 'STF-03', name: 'সাকিব রহমান', role: 'viewer', phone: '01912-778899' }
   ],
   products: [
-    { id: 'p1', name: 'কটন পাঞ্জাবি', price: 1450, salePrice: 1250, stock: 42, category: 'পোশাক', color: '#FFE45C', desc: 'প্রিমিয়াম কটন, ঈদ কালেকশন' },
-    { id: 'p2', name: 'মিনিমাল ঘড়ি', price: 2200, salePrice: 0, stock: 18, category: 'অ্যাক্সেসরিজ', color: '#E4E4E7', desc: 'লেদার স্ট্র্যাপ, ওয়াটার রেজিস্ট্যান্ট' },
-    { id: 'p3', name: 'জামদানি শাড়ি', price: 4800, salePrice: 4200, stock: 6, category: 'পোশাক', color: '#FECDD3', desc: 'হাতে বোনা ঢাকাই জামদানি' },
-    { id: 'p4', name: 'লেদার ওয়ালেট', price: 980, salePrice: 0, stock: 3, category: 'অ্যাক্সেসরিজ', color: '#FDE68A', desc: 'জেনুইন লেদার, RFID প্রোটেকশন' },
-    { id: 'p5', name: 'স্নিকার্স — রানার', price: 3100, salePrice: 2650, stock: 27, category: 'জুতা', color: '#BFDBFE', desc: 'হালকা মেশ, দৈনন্দিন ব্যবহারের জন্য' },
-    { id: 'p6', name: 'সিল্ক হিজাব', price: 650, salePrice: 0, stock: 0, category: 'পোশাক', color: '#DDD6FE', desc: 'নরম সিল্ক, ১২টি রঙ' },
-    { id: 'p7', name: 'ওয়্যারলেস ইয়ারবাড', price: 2650, salePrice: 1990, stock: 54, category: 'গ্যাজেট', color: '#BBF7D0', desc: 'ENC কল, ৩০ ঘণ্টা ব্যাটারি' },
-    { id: 'p8', name: 'ক্যানভাস ব্যাকপ্যাক', price: 1750, salePrice: 0, stock: 12, category: 'ব্যাগ', color: '#FED7AA', desc: 'ল্যাপটপ স্লিভসহ, ওয়াটার রিপেলেন্ট' }
+    { id: 'p1', name: 'কটন পাঞ্জাবি', price: 1450, salePrice: 1250, stock: 42, category: 'পোশাক', color: '#FFE45C', desc: 'প্রিমিয়াম কটন, ঈদ কালেকশন', img: 'assets/img/stitch/32bf5973513e.jpg' },
+    { id: 'p2', name: 'মিনিমাল ঘড়ি', price: 2200, salePrice: 0, stock: 18, category: 'অ্যাক্সেসরিজ', color: '#E4E4E7', desc: 'লেদার স্ট্র্যাপ, ওয়াটার রেজিস্ট্যান্ট', img: 'assets/img/stitch/384e5a51d592.jpg' },
+    { id: 'p3', name: 'জামদানি শাড়ি', price: 4800, salePrice: 4200, stock: 6, category: 'পোশাক', color: '#FECDD3', desc: 'হাতে বোনা ঢাকাই জামদানি', img: 'assets/img/stitch/56bc1261f316.jpg' },
+    { id: 'p4', name: 'লেদার ওয়ালেট', price: 980, salePrice: 0, stock: 3, category: 'অ্যাক্সেসরিজ', color: '#FDE68A', desc: 'জেনুইন লেদার, RFID প্রোটেকশন', img: 'assets/img/stitch/6d9da4c8ca81.jpg' },
+    { id: 'p5', name: 'স্নিকার্স — রানার', price: 3100, salePrice: 2650, stock: 27, category: 'জুতা', color: '#BFDBFE', desc: 'হালকা মেশ, দৈনন্দিন ব্যবহারের জন্য', img: 'assets/img/stitch/7b15af56633b.jpg' },
+    { id: 'p6', name: 'সিল্ক হিজাব', price: 650, salePrice: 0, stock: 0, category: 'পোশাক', color: '#DDD6FE', desc: 'নরম সিল্ক, ১২টি রঙ', img: 'assets/img/stitch/a4c825819b4b.jpg' },
+    { id: 'p7', name: 'ওয়্যারলেস ইয়ারবাড', price: 2650, salePrice: 1990, stock: 54, category: 'গ্যাজেট', color: '#BBF7D0', desc: 'ENC কল, ৩০ ঘণ্টা ব্যাটারি', img: 'assets/img/stitch/aefaa250a743.jpg' },
+    { id: 'p8', name: 'ক্যানভাস ব্যাকপ্যাক', price: 1750, salePrice: 0, stock: 12, category: 'ব্যাগ', color: '#FED7AA', desc: 'ল্যাপটপ স্লিভসহ, ওয়াটার রিপেলেন্ট', img: 'assets/img/stitch/e5cd89f51a81.jpg' }
   ],
   orders: [
     { id: 'FD-1042', customer: 'সাবিনা ইয়াসমিন', phone: '01711-234567', address: 'বাসা ১২, রোড ৫, ধানমন্ডি', district: 'ঢাকা', status: 'pending', minsAgo: 10, items: [{ pid: 'p1', name: 'কটন পাঞ্জাবি', price: 1250, qty: 1 }], delivery: 60, assignedTo: 'STF-01' },
@@ -38,7 +38,7 @@ window.DEMO = {
   ]
 };
 window.EMPTY = {
-  shop: { id: 'SHOP-4021', name: 'আপনার দোকান', owner: 'মালিক', plan: 'Free', websiteUsers: 0, newUsersToday: 0, salesGrowth: 0 },
+  shop: { id: '', name: 'আপনার দোকান', owner: 'মালিক', plan: 'Free', websiteUsers: 0, newUsersToday: 0, salesGrowth: 0 },
   staff: [], products: [], orders: [], notifications: []
 };
 
@@ -118,7 +118,9 @@ window.DEMO.c3 = {
     { key: 'ssl', ok: true }, { key: 'speed', ok: true }, { key: 'mobile', ok: true },
     { key: 'checkout', ok: true }, { key: 'images', ok: false }, { key: 'backup', ok: true } ] },
   aiChat: [ { from: 'ai', textKey: 'aiGreeting' } ],
-  profile: { email: 'ariful@arohee-fashion.com.bd', phone: '01711-445500', address: 'দোকান ৪, নিউ মার্কেট, ঢাকা' },
+  channels: { whatsapp: true, telegram: true, messenger: false },
+  mcpDrafts: [], payments: [],
+  profile: { email: 'ariful@arohee-fashion.com.bd', phone: '01711-009988', address: 'দোকান ৪, নিউ মার্কেট, ঢাকা' },
   admin: {
     clients: [
       { id: 'SHOP-4021', shop: 'আরোহী ফ্যাশন', owner: 'আরিফুল ইসলাম', phone: '01711-445500', plan: 'Premium', orders: 412, active: true, joinedDays: 96 },
@@ -157,6 +159,8 @@ window.EMPTY.c3 = {
     { key: 'ssl', ok: true }, { key: 'speed', ok: false }, { key: 'mobile', ok: true },
     { key: 'checkout', ok: false }, { key: 'images', ok: false }, { key: 'backup', ok: false } ] },
   aiChat: [ { from: 'ai', textKey: 'aiGreeting' } ],
+  channels: { whatsapp: false, telegram: false, messenger: false },
+  mcpDrafts: [], payments: [],
   profile: { email: '', phone: '', address: '' },
   admin: { clients: [],
     features: { automation: true, inbox: true, aiChat: true, mcp: true, sheets: true, coupons: true },

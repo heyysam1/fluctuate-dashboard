@@ -24,7 +24,7 @@
 //     Authorization header, and responses marked no-store/private or
 //     setting cookies — live/private data always comes from network.
 
-const CACHE_VERSION = "v8";
+const CACHE_VERSION = "v13";
 const SHELL_CACHE = `fluctuate-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `fluctuate-runtime-${CACHE_VERSION}`;
 
