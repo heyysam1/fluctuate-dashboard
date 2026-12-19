@@ -71,12 +71,17 @@ function load() { try { const v = JSON.parse(localStorage.getItem(LS));
         && ['pending','confirmed','shipped','delivered','cancelled'].includes(o.status)
         && Array.isArray(o.items) && o.items.every(it => it && typeof it.qty === 'number'))
       && d.products.every(p => p && p.id && typeof p.name === 'string' && typeof p.category === 'string'
-        && typeof p.price === 'number' && typeof p.stock === 'number')
+        && typeof p.price === 'number' && typeof p.stock === 'number'
+        && (p.salePrice === undefined || (typeof p.salePrice === 'number' && Number.isFinite(p.salePrice))))
       && d.notifications.every(n => n && n.id && typeof n.title === 'string');
     const okC3 = d => !d.c3 || (typeof d.c3 === 'object'
       && ['customers','coupons','autoRules','autoLog','couriers','shipments','threads','incomplete','sales7','sales30','aiChat']
            .every(k => Array.isArray(d.c3[k]) && d.c3[k].every(x => x === null || typeof x !== 'object' || !Array.isArray(x)))
       && d.c3.threads.every(th => th && Array.isArray(th.messages))
+      && d.c3.autoLog.every(l => l && typeof l.status === 'string')
+      && d.c3.autoRules.every(r => r && typeof r.on === 'boolean')
+      && d.c3.couriers.every(cr => cr && typeof cr.on === 'boolean')
+      && d.c3.coupons.every(cp => cp && typeof cp.active === 'boolean')
       && ['delivery','notifPrefs','subscription','visitors','sheets','health','profile','admin']
            .every(k => d.c3[k] && typeof d.c3[k] === 'object' && !Array.isArray(d.c3[k]))
       && Array.isArray(d.c3.subscription.invoices) && Array.isArray(d.c3.admin.clients)
@@ -100,7 +105,9 @@ function load() { try { const v = JSON.parse(localStorage.getItem(LS));
 function save() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {} }
 const db = () => S.dbs[S.mode];
 const t = k => (window.I18N[S.lang] && window.I18N[S.lang][k]) || window.I18N.bn[k] || k;
+if (S.mode === 'live' && S.session && !sessionStorage.getItem('fluctuate-access-token')) S.session = null;
 let route = { name: S.session ? 'home' : 'login', param: null };
+let navDir='fwd'; const DEPTH={home:0,orders:1,products:1,menu:1,notifications:2,settings:2,'order-detail':2,'product-edit':2,'order-add':2,'product-add':2,stock:2};
 const defaultUi = () => ({ loginTab: 'owner', orderTab: 'pending', orderQuery: '', productQuery: '', notifFilter: 'all', arcOpen: false,
   custQuery: '', inboxFilter: 'all', reportRange: '7d', planCycle: 'monthly', payMethod: 'bkash', payPlan: null, faqOpen: -1, catQuery: '' });
 let ui = defaultUi();
@@ -119,12 +126,21 @@ function toast(msg) {
 }
 function go(name, param) {
   if (!routeAllowed(name)) { toast(routeDenyMsg(name)); return; }
+  navDir = (DEPTH[name]??2) < (DEPTH[route.name]??2) ? 'back' : 'fwd';
   route = { name, param: param || null }; ui.arcOpen = false; render(); window.scrollTo(0, 0);
+  const bar=document.createElement('div'); bar.className='route-progress'; document.body.appendChild(bar);
+  setTimeout(()=>bar.remove(),650);
+}
+function showSkeleton(done){
+  const o=document.createElement('div'); o.className='skeleton-overlay';
+  o.innerHTML='<div class="sk-hero"></div><div class="sk-row"><div class="sk-card"></div><div class="sk-card"></div></div><div class="sk-line"></div><div class="sk-line short"></div>';
+  document.body.appendChild(o);
+  setTimeout(()=>{o.classList.add('done'); setTimeout(()=>{o.remove(); done&&done();},220);},520);
 }
 
 /* ---------- derived data ---------- */
 const prodById = id => db().products.find(p => p.id === id);
-const effPrice = p => (p.salePrice && p.salePrice > 0 && p.salePrice < p.price) ? p.salePrice : p.price;
+const effPrice = p => { const sp = Number(p.salePrice); return (Number.isFinite(sp) && sp > 0 && sp < numOf(p.price)) ? sp : p.price; };
 function orderTotal(o) {
   const sub = o.items.reduce((s, it) => { const p = prodById(it.pid); const price = it.price != null ? it.price : (p ? effPrice(p) : 0); return s + price * it.qty; }, 0);
   return { sub, total: sub + (o.delivery || 0) };
@@ -221,7 +237,7 @@ function bottomNav(active) {
       ${canManageProducts() ? `<button class="arc-item pos-3" data-act="go" data-to="stock"><span class="arc-circle" style="background:var(--surface);color:var(--text)">${I.chart}</span><span class="arc-label">${t('updateStock')}</span></button>` : ''}
     </div>`;
   }
-  return arc + `<nav class="bottom-nav">${html}</nav>`;
+  return arc + `<nav class="bottom-nav"><span class="nav-indicator" aria-hidden="true"></span>${html}</nav>`;
 }
 function emptyState(icon, title, sub) {
   return `<div class="empty"><div class="e-ico">${icon}</div><h3>${esc(title)}</h3><p>${esc(sub)}</p></div>`;
@@ -257,7 +273,7 @@ function viewLogin() {
       <p class="sub">${staff ? t('staffLoginSub') : t('shopLoginSub')}</p>
       <form id="login-form">
         <div class="field"><label>${t('shopId')}</label>
-          <div class="input-wrap">${I.store}<input name="shop" value="SHOP-4021" autocomplete="username"></div></div>
+          <div class="input-wrap">${I.store}<input name="shop" type="email" placeholder="you@shop.com" autocomplete="username" required></div></div>
         ${staff ? `<div class="field"><label>${t('staffId')}</label>
           <div class="input-wrap">${I.users}<input name="staff" placeholder="STF-01" autocomplete="username"></div></div>` : ''}
         ${pwField(t('password'), 'pass', '')}
@@ -288,8 +304,7 @@ function viewHome() {
   const sales = d.orders.filter(o => ['confirmed','shipped','delivered'].includes(o.status)).reduce((s, o) => s + orderTotal(o).total, 0);
   const low = d.products.filter(p => p.stock <= 5);
   const recent = [...d.orders].sort((a, b) => a.minsAgo - b.minsAgo).slice(0, 3);
-  return `<div class="page">${homeTopbar()}
-    <div class="hero">
+  return `<div class="page home-page">${homeTopbar()}<div class="home-top"><div class="hero">
       <div class="hero-label">${t('todaySales')}</div>
       <div class="hero-num">${money(sales)}</div>
       <div class="hero-note">↗ ${t('vsYesterday')} +${d.shop.salesGrowth}% ${t('more')}</div>
@@ -314,7 +329,7 @@ function viewHome() {
       <span><span class="r-title">${t('lowStock')}</span><br><span class="r-sub">${t('lowStockSub').replace('{n}', low.length)}</span></span>
       <span class="r-end r-big" style="color:var(--error)">${low.length}</span>
     </button>` : ''}
-    </div><div class="section-head"><h2>${t('recentOrders')}</h2><button data-act="go" data-to="orders">${t('seeAll')}</button></div>
+    </div></div><div class="section-head"><h2>${t('recentOrders')}</h2><button data-act="go" data-to="orders">${t('seeAll')}</button></div>
     <div class="grid-2">${recent.length ? recent.map(o => orderCard(o, true)).join('') : emptyState(I.orders, t('noOrders'), t('noOrdersSub'))}</div>
   </div>${bottomNav('home')}`;
 }
@@ -434,7 +449,7 @@ function productCard(p) {
       <span style="flex:1;min-width:0"><span class="list-name">${esc(p.name)}</span>
       <span class="list-sub" style="display:block">${esc(p.category)} • ${stockHtml}</span></span>
       <span style="text-align:right"><span class="list-amount">${money(effPrice(p))}</span>
-      ${p.salePrice ? `<span class="list-sub" style="display:block;text-decoration:line-through">${money(p.price)}</span>` : ''}</span>
+      ${effPrice(p) < numOf(p.price) ? `<span class="list-sub old-price" style="display:block">${money(p.price)}</span>` : ''}</span>
     </div></button>`;
 }
 function viewProducts() {
@@ -454,7 +469,7 @@ function productForm(p) {
     <div class="field"><label>${t('productName')}</label><div class="input-wrap"><input name="name" value="${esc(p.name)}" required></div></div>
     <div class="btn-row">
       <div class="field"><label>${t('price')}</label><div class="input-wrap"><input name="price" type="number" min="1" value="${numOf(p.price)}" required></div></div>
-      <div class="field"><label>${t('salePrice')}</label><div class="input-wrap"><input name="salePrice" type="number" min="0" value="${p.salePrice || ''}"></div></div>
+      <div class="field"><label>${t('salePrice')}</label><div class="input-wrap"><input name="salePrice" type="number" min="0" value="${Number(p.salePrice) > 0 ? numOf(p.salePrice) : ''}"></div></div>
     </div>
     <div class="btn-row">
       <div class="field"><label>${t('stockQty')}</label><div class="input-wrap"><input name="stock" type="number" min="0" value="${numOf(p.stock)}"></div></div>
@@ -549,7 +564,7 @@ function viewMenu() {
 function viewSettings() {
   const name = isStaff() ? S.session.name : db().shop.owner;
   const roleName = role() === 'owner' ? t('owner') : role() === 'manager' ? t('roleManager') : role() === 'viewer' ? t('roleViewer') : role() === 'admin' ? t('adminPanel') : t('roleHandler');
-  return `<div class="page">${pageTopbar(t('settings'), '', isStaff() ? 'home' : 'menu')}
+  return `<div class="page settings-page">${pageTopbar(t('settings'), '', isStaff() ? 'home' : 'menu')}<div class="settings-grid">
     <div class="form-card">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:8px">
         <span class="avatar" style="width:56px;height:56px;font-size:22px">${esc(name.trim()[0])}</span>
@@ -585,7 +600,7 @@ function viewSettings() {
       <button class="set-row" data-act="legal" data-k="terms"><span class="r-title">${t('terms')}</span><span class="r-end">${I.chev}</span></button>
       <button class="set-row" data-act="legal" data-k="refund"><span class="r-title">${t('refund')}</span><span class="r-end">${I.chev}</span></button>
     </div>
-    ${S.mode === 'demo' ? `<button class="btn btn-yellow" data-act="exit-demo" style="margin-bottom:12px">${I.exit} ${t('exitDemo')}</button>` : ''}
+    </div>${S.mode === 'demo' ? `<button class="btn btn-yellow" data-act="exit-demo" style="margin-bottom:12px">${I.exit} ${t('exitDemo')}</button>` : ''}
     <button class="btn btn-danger" data-act="logout">${I.exit} ${t('logout')}</button>
   </div>${bottomNav('menu')}`;
 }
@@ -751,7 +766,7 @@ function autoLogRows(list) {
   return list.length ? list.map(l => `<div class="list-card"><div class="list-top">
     <div><div class="list-name">${esc(ruleLabel(l.ruleKey))}</div>
     <div class="list-sub">${esc(viewerText(l.target))} • ${ago(l.minsAgo)}</div></div>
-    <span class="status ${l.status === 'sent' ? 'confirmed' : 'cancelled'}">${t(l.status)}</span></div></div>`).join('')
+    <span class="status ${l.status === 'sent' ? 'confirmed' : 'cancelled'}">${esc(t(l.status))}</span></div></div>`).join('')
     : emptyState(I.bolt, t('noAutoLog'), t('noAutoLogSub'));
 }
 function viewAutomation() {
@@ -761,7 +776,7 @@ function viewAutomation() {
       <div class="set-row"><span><span class="r-title">${esc(ruleLabel(r.key))}</span><br>
         <span class="r-sub">${esc(r.channel)}</span></span>
         <span class="r-end">${['owner', 'manager'].includes(role()) ? `<button class="chip" data-act="c3-auto-test" data-id="${esc(r.id)}">${t('testRun')}</button>` : ''}
-        <button class="toggle ${r.on ? 'on' : ''}" data-act="c3-auto-toggle" data-id="${esc(r.id)}" ${['owner', 'manager'].includes(role()) ? '' : 'disabled'} aria-label="${esc(ruleLabel(r.key))}" aria-pressed="${r.on}"></button></span></div>`).join('')}
+        <button class="toggle ${r.on ? 'on' : ''}" data-act="c3-auto-toggle" data-id="${esc(r.id)}" ${['owner', 'manager'].includes(role()) ? '' : 'disabled'} aria-label="${esc(ruleLabel(r.key))}" aria-pressed="${!!r.on}"></button></span></div>`).join('')}
     </div>
     <div class="section-head"><h2>${t('autoLog')}</h2><button data-act="go" data-to="automation-log">${t('seeAll')}</button></div>
     ${autoLogRows(c3().autoLog.slice(0, 3))}`);
@@ -870,7 +885,7 @@ function viewCoupons() {
       <div class="list-sub">${t('usedTimes').replace('{a}', numOf(cp.used)).replace('{b}', numOf(cp.limit))}
         • ${t('expiry')}: ${numOf(cp.expiryDays) < 0 ? t('expired') : t('daysLeft').replace('{n}', numOf(cp.expiryDays))}</div></div>
       ${['owner', 'manager'].includes(role()) ? `<span style="display:flex;gap:8px;align-items:center">
-        <button class="toggle ${cp.active ? 'on' : ''}" data-act="c3-coupon-toggle" data-id="${esc(cp.id)}" aria-label="${esc(cp.code)}" aria-pressed="${cp.active}"></button>
+        <button class="toggle ${cp.active ? 'on' : ''}" data-act="c3-coupon-toggle" data-id="${esc(cp.id)}" aria-label="${esc(cp.code)}" aria-pressed="${!!cp.active}"></button>
         <button class="icon-btn" data-act="c3-coupon-delete" data-id="${esc(cp.id)}" aria-label="${t('deleteProduct')}">${I.trash}</button>
       </span>` : ''}</div></div>`).join('') : emptyState(I.ticket, t('noCoupons'), t('noCouponsSub'))}`);
 }
@@ -1260,7 +1275,7 @@ function viewAdminLogin() {
     <div class="login-card"><h2 style="margin-top:0">${t('adminLogin')}</h2>
       <form data-form="admin-login">
         <div class="field"><label>${t('adminId')}</label>
-          <div class="input-wrap">${I.shield}<input name="admin" value="ADMIN-01" autocomplete="username"></div></div>
+          <div class="input-wrap">${I.shield}<input name="admin" type="email" placeholder="admin@fluctuate.app" autocomplete="username" required></div></div>
         ${pwField(t('password'), 'pass', '')}
         <button class="btn btn-black" type="submit">${t('loginBtn')}</button>
       </form>
@@ -1581,10 +1596,19 @@ function handleForm3(form) {
     case 'forgot':
       if (!val('shop')) { toast(t('loginError')); return; }
       toast(t('resetSent')); go('login'); break;
-    case 'admin-login':
-      if (!val('admin') || !val('pass')) { toast(t('loginError')); return; }
-      S.mode = 'live'; /* admin always operates on the live layer, never demo */
-      S.session = { type: 'admin', name: 'Fluctuate Admin' }; save(); go('admin'); break;
+    case 'admin-login': {
+      const email = val('admin'), pass = form.querySelector('[name=pass]') ? form.querySelector('[name=pass]').value : '';
+      if (!email.includes('@') || !pass) { toast(t('loginError')); return; }
+      window.FluctuateAuth.signIn(email, pass)
+        .then(user => window.FluctuateAuth.profile(user.id))
+        .then(prof => {
+          if (!prof || prof.role !== 'admin') throw new Error('not admin');
+          S.mode = 'live';
+          S.session = { type: 'admin', name: prof.full_name || 'Fluctuate Admin' };
+          save(); go('admin');
+        })
+        .catch(() => { window.FluctuateAuth.signOut(); toast(t('loginError')); });
+      break; }
     case 'admin-create': {
       const maxN = c3().admin.clients.reduce((m, c) => Math.max(m, parseInt(c.id.replace(/\D/g, '')) || 4020), 4020);
       c3().admin.clients.unshift({ id: 'SHOP-' + (maxN + 1), shop: val('shop'), owner: val('owner'),
@@ -1713,30 +1737,33 @@ function renderInner() {
     r.startsWith('soon:') ? viewSoon(route.param) :
     (view3(r, route.param) || viewHome());
   bind();
+  const pg=$('#app .page, #app .login-wrap'); if(pg) pg.classList.add(navDir==='back'?'enter-back':'enter-fwd');
+  requestAnimationFrame(()=>{ const nav=$('.bottom-nav'), ind=$('.nav-indicator'), act=$('.nav-item.active');
+    if(nav&&ind&&act){ const nr=nav.getBoundingClientRect(), ar=act.getBoundingClientRect();
+      ind.style.width=(ar.width-8)+'px'; ind.style.transform=`translateX(${ar.left-nr.left+4}px)`; ind.style.opacity='1'; }});
 }
 function bind() {
   /* data-form submits are handled by document delegation below, so an
      injected form cannot bypass guardForm via a native submit/reload. */
   const lf = $('#login-form');
-  if (lf) lf.addEventListener('submit', e => {
+  if (lf) lf.addEventListener('submit', async e => {
     e.preventDefault();
     if (S.session) return;
     const fd = new FormData(lf);
-    const shop = (fd.get('shop') || '').trim(), pass = (fd.get('pass') || '').trim();
-    if (!shop || !pass) { toast(t('loginError')); return; }
-    if (ui.loginTab === 'staff') {
-      const sid = (fd.get('staff') || '').trim().toUpperCase();
-      const digits = sid.replace(/\D/g, '');
-      const member = window.DEMO.staff.find(s => s.id === sid || (digits.length >= 11 && s.phone.replace(/\D/g, '') === digits));
-      if (!member) { toast(t('staffNotFound')); return; }
-      S.dbs.demo = clone(window.DEMO);
-      S.mode = 'demo'; /* staff demo identities live in demo layer */
-      S.session = { type: 'staff', id: member.id, name: member.name, role: member.role };
-    } else {
-      S.mode = 'live'; /* normal login = clean app; demo is explicit */
-      S.session = { type: 'owner', name: db().shop.owner };
-    }
-    save(); go('home');
+    const email = (fd.get('shop') || '').trim(), pass = fd.get('pass') || '';
+    if (!email.includes('@') || !pass) { toast(t('loginError')); return; }
+    try {
+      const user = await window.FluctuateAuth.signIn(email, pass);
+      const prof = await window.FluctuateAuth.profile(user.id);
+      if (!prof) throw new Error('no profile');
+      S.mode = 'live';
+      S.session = prof && prof.role === 'admin'
+        ? { type: 'admin', name: prof.full_name || user.email }
+        : prof && prof.role === 'staff'
+          ? { type: 'staff', id: prof.id, name: prof.full_name || user.email, role: 'viewer' }
+          : { type: 'owner', name: (prof && prof.full_name) || user.email };
+      save(); go('home');
+    } catch (err) { window.FluctuateAuth.signOut(); toast(t('loginError')); }
   });
   const pf = $('#product-form');
   if (pf) pf.addEventListener('submit', e => {
@@ -1846,16 +1873,16 @@ document.addEventListener('click', e => {
       const m = window.DEMO.staff[0];
       S.session = { type: 'staff', id: m.id, name: m.name, role: m.role };
     } else S.session = { type: 'owner', name: window.DEMO.shop.owner };
-    save(); go('home'); toast(t('demoMode'));
+    save(); showSkeleton(()=>{ go('home'); toast(t('demoMode')); });
   }
   else if (act === 'exit-demo') {
-    S.mode = 'live'; S.session = null; save(); route = { name: 'login', param: null }; render();
+    if (window.FluctuateAuth) window.FluctuateAuth.signOut(); S.mode = 'live'; S.session = null; save(); route = { name: 'login', param: null }; render();
   }
   else if (act === 'logout') {
     /* Wipe live-layer data on logout so the next person on this device
        cannot see it; demo seed is reset on next demo entry as before. */
     S.dbs.live = clone(window.EMPTY); S.mode = 'live';
-    S.session = null; ui = defaultUi(); save(); route = { name: 'login', param: null }; render(); toast(t('loggedOut')); }
+    if (window.FluctuateAuth) window.FluctuateAuth.signOut(); S.session = null; ui = defaultUi(); save(); route = { name: 'login', param: null }; render(); toast(t('loggedOut')); }
   else if (act === 'orders-tab') { ui.orderTab = el.dataset.tab; go('orders'); }
   else if (act === 'order') go('order-detail', el.dataset.id);
   else if (act === 'order-status') {
@@ -1892,7 +1919,7 @@ document.addEventListener('click', e => {
       else if (n.type === 'message' && canAct()) go('inbox'); else render(); }
   }
   else if (act === 'lang') { S.lang = el.dataset.lang; save(); render(); }
-  else if (act === 'theme') { S.theme = el.dataset.theme; save(); render(); }
+  else if (act === 'theme') { document.documentElement.classList.add('theme-anim'); S.theme = el.dataset.theme; save(); render(); setTimeout(()=>document.documentElement.classList.remove('theme-anim'),420); }
   else if (act === 'demo-toggle') {
     if (S.mode !== 'demo') { S.dbs.demo = clone(window.DEMO); ui.stockOrder = null; }
     S.mode = S.mode === 'demo' ? 'live' : 'demo';

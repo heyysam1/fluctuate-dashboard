@@ -9,6 +9,42 @@
 //   TELEGRAM_CHAT_ID (admin test endpoint only, never a shop fallback),
 //   DEFAULT_SHOP_ID, ADMIN_TEST_SECRET
 
+// Every outbound fetch gets a hard timeout so a hung upstream cannot
+// hold the function (and a webhook delivery) open indefinitely.
+export function fetchWithTimeout(url, opts = {}, ms = 10000) {
+  const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout
+    ? AbortSignal.timeout(ms)
+    : undefined;
+  return fetch(url, { ...opts, signal: opts.signal || signal });
+}
+
+// Streaming body cap: reads at most maxBytes+1 and cancels the stream
+// past the cap, so an oversized/chunked body is never fully buffered.
+// Returns the decoded text, or null when the cap is exceeded.
+export async function readBodyCapped(request, maxBytes) {
+  if (!request.body) {
+    const t = await request.text();
+    return new TextEncoder().encode(t).length > maxBytes ? null : t;
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+  return new TextDecoder().decode(buf);
+}
+
 export function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -90,7 +126,7 @@ export async function supabaseInsert(env, table, rows, opts = {}) {
   const prefer = opts.onConflict
     ? "resolution=merge-duplicates,return=representation"
     : "return=representation";
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${table}${qs}`, {
+  const res = await fetchWithTimeout(`${env.SUPABASE_URL}/rest/v1/${table}${qs}`, {
     method: "POST",
     headers: supabaseHeaders(env, { prefer }),
     body: JSON.stringify(rows),
@@ -107,7 +143,7 @@ export async function supabaseDelete(env, table, filters) {
   checkTable(table);
   const qs = filterQuery(filters);
   if (!qs) throw new Error("refusing unfiltered delete");
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${table}?${qs}`, {
+  const res = await fetchWithTimeout(`${env.SUPABASE_URL}/rest/v1/${table}?${qs}`, {
     method: "DELETE",
     headers: supabaseHeaders(env, { prefer: "return=minimal" }),
   });
@@ -124,7 +160,7 @@ export async function supabaseSelect(env, table, filters, select) {
   const fq = filterQuery(filters);
   if (fq) parts.push(fq);
   if (select) parts.push(`select=${encodeURIComponent(checkColumns(select, "select"))}`);
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${table}?${parts.join("&")}`, {
+  const res = await fetchWithTimeout(`${env.SUPABASE_URL}/rest/v1/${table}?${parts.join("&")}`, {
     headers: supabaseHeaders(env),
   });
   const text = await res.text();
@@ -138,7 +174,7 @@ export async function supabaseSelect(env, table, filters, select) {
 export async function sendTelegram(env, chatId, text) {
   if (!env.TELEGRAM_BOT_TOKEN || !chatId) return false;
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
       {
         method: "POST",

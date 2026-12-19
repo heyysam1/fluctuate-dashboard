@@ -5,19 +5,32 @@
 # - style-src needs 'unsafe-inline': js/app.js renders ~100 inline
 #   style="..." attributes via innerHTML. Removing it breaks layout.
 # - connect-src allows Supabase REST/Auth (https) + Realtime (wss).
-#   Narrow *.supabase.co to the real project host once it exists.
+#   Narrowed to the production project host.
 # - img-src data:/blob: for future product-image previews; no remote hosts.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://ygphsyphwmkvpmwcwsjm.supabase.co wss://ygphsyphwmkvpmwcwsjm.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
 
 # Service worker must never be served stale, or updates get stuck.
 /sw.js
+  Cache-Control: no-cache
+
+# App shell code: always revalidate so a deploy is picked up immediately
+# (the service worker handles offline caching; HTTP cache must not pin
+# an old shell).
+/index.html
+  Cache-Control: no-cache
+
+/js/*
+  Cache-Control: no-cache
+
+/styles.css
   Cache-Control: no-cache
 
 /manifest.webmanifest

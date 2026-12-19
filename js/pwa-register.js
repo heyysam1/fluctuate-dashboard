@@ -6,6 +6,10 @@
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
+      // First install must not reload the page: controllerchange also
+      // fires when the very first worker claims the page. Only an
+      // update replacing an existing controller should refresh.
+      const hadController = !!navigator.serviceWorker.controller;
       const reg = await navigator.serviceWorker.register("sw.js");
       let prompted = false;
       const promptUpdate = () => {
@@ -29,7 +33,7 @@ if ("serviceWorker" in navigator) {
       });
       let refreshed = false;
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (!refreshed) { refreshed = true; location.reload(); }
+        if (hadController && !refreshed) { refreshed = true; location.reload(); }
       });
     } catch (e) {
       /* PWA is progressive enhancement; the app works without it. */

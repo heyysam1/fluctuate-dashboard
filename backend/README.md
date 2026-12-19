@@ -188,16 +188,25 @@ Status mapping: `pending→pending`, `on-hold→on_hold`, `processing→processi
   `shop_id` moves are checked as fresh inserts into the destination
   shop, staff re-activation checks the staff limit, and order
   `created_at` cannot be changed by non-admins): an active, unexpired
-  subscription is required (expired / suspended / past-due blocks
+  subscription is required (suspended / past-due / cancelled blocks
   writes, webhook orders included; admin is exempt, the service role
-  is not). Free limits: 60 orders/month, 15 products, 0 staff.
-  Paid-plan limits are `NULL` (= unlimited) for now.
+  is not; expired-by-time falls back to Free limits, and a paid plan
+  with no `ends_at` is never a lifetime plan). Free limits: 60
+  orders/month, 15 products, 0 staff. Staff caps: Basic 0, Premium 5,
+  Business unlimited; paid order/product limits are `NULL` (unlimited).
+  Monthly order usage is counted from the append-only `order_usage`
+  ledger, so deleting an order does not refund the allowance, and
+  limit checks take a per-shop advisory lock against concurrent inserts.
   Every new shop auto-gets an active Free subscription; admin replaces it
-  after manual payment verification. The webhook also rejects orders for
-  suspended/closed shops.
+  after manual payment verification. Suspended/closed shops: staff lose
+  access, the owner keeps read/billing only, writes and webhook orders
+  are rejected (admin exempt).
 - Cross-shop integrity: composite FKs `(order_id, shop_id)` on
-  `order_items` / `notifications` / `automation_log`, and a payment's
-  subscription must belong to the payment's shop (trigger).
+  `order_items` / `notifications` / `automation_log`, `(product_id,
+  shop_id)` on `order_items`, and a payment's subscription must belong
+  to the payment's shop (trigger). TrxID uniqueness applies while a
+  payment is `submitted`/`verified` (rejected rows free it for
+  resubmission), and each shop may have only one `submitted` payment.
 - Notifications: no direct UPDATE — recipients use the
   `mark_notification_read` RPC (viewer excluded). `automation_log` is
   service-role write-only.
@@ -205,5 +214,7 @@ Status mapping: `pending→pending`, `on-hold→on_hold`, `processing→processi
 - The only public write path is the per-shop-secret-verified webhook using
   the service-role key server-side.
 - Known limits to confirm before launch: Basic/Premium/Business
-  order/product/staff limits are `NULL` (= unlimited) in the seed until
-  decided.
+  order/product limits are `NULL` (= unlimited) in the seed until
+  decided. Two identical webhook deliveries racing concurrently can
+  still both pass the replay check; closing that needs a transactional
+  ingest RPC tested against a live DB.

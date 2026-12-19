@@ -28,6 +28,8 @@
 --   * Webhook auth is per-shop: shops.webhook_secret (write-only for the
 --     owner, unreadable via REST column privileges, read server-side by
 --     the service role). The global env secret works for the pilot shop only.
+--   * Suspended/closed shops: staff lose access, owner keeps read/billing
+--     only, writes are blocked (admin exempt).
 --   * Plan limits + active-subscription checks are DB triggers on INSERT
 --     and on UPDATE paths that could dodge them (shop_id moves, staff
 --     re-activation, order created_at changes), so no client path can
@@ -173,7 +175,8 @@ create table if not exists public.products (
   updated_at     timestamptz not null default now(),
   -- Full (not partial) unique so PostgREST upsert on_conflict works;
   -- NULL woo ids never collide in Postgres, so manual products are fine.
-  unique (shop_id, woo_product_id)
+  unique (shop_id, woo_product_id),
+  unique (id, shop_id)                 -- target for composite FKs
 );
 create unique index if not exists products_shop_sku_uniq
   on public.products (shop_id, sku) where sku is not null and sku <> '';
@@ -214,7 +217,10 @@ create table if not exists public.order_items (
   shop_id     uuid not null references public.shops (id) on delete cascade,  -- denorm for RLS
   foreign key (order_id, shop_id) references public.orders (id, shop_id)
     on delete cascade,
-  product_id  uuid references public.products (id) on delete set null,
+  product_id  uuid,                    -- composite FK below: product must
+                                       -- belong to the same shop as the item
+  foreign key (product_id, shop_id) references public.products (id, shop_id)
+    on delete set null (product_id),
   name        text not null,           -- snapshot: survives product edits/deletes
   sku         text,
   quantity    integer not null default 1 check (quantity > 0),
@@ -233,8 +239,9 @@ create table if not exists public.plans (
   max_orders_per_month integer check (max_orders_per_month is null or max_orders_per_month >= 0),
   max_products         integer check (max_products is null or max_products >= 0),
   max_staff            integer check (max_staff is null or max_staff >= 0),
-  -- NULL limit = unlimited (paid plans for now). Free: 60 orders/mo,
-  -- 15 products, 0 staff. Enforced by enforce_plan_limits trigger.
+  -- NULL limit = unlimited. Free: 60 orders/mo, 15 products, 0 staff.
+  -- Basic: 0 staff, Premium: 5 staff, Business: unlimited staff.
+  -- Enforced by enforce_plan_limits trigger.
   features             jsonb not null default '{}'::jsonb,
   is_active            boolean not null default true,
   sort_order           integer not null default 0,
@@ -284,10 +291,12 @@ create table if not exists public.payments_manual (
   updated_at     timestamptz not null default now()
 );
 -- Same TrxID cannot be claimed twice across ANY method (bKash/Nagad/...),
--- in any casing variant: one payment activates at most one shop.
+-- in any casing variant, while submitted/verified: one payment activates
+-- at most one shop. Rejected/refunded rows free the TrxID for resubmission.
 create unique index if not exists payments_manual_txn_norm_uniq
   on public.payments_manual (transaction_id_normalized)
-  where transaction_id_normalized <> '';
+  where transaction_id_normalized <> ''
+    and status in ('submitted', 'verified');
 
 create table if not exists public.notifications (
   id          uuid primary key default gen_random_uuid(),
@@ -426,14 +435,31 @@ as $$
       where s.id = p_shop_id and s.owner_id = auth.uid()
     ) then 'owner'
     else (
+      -- Staff lose all access while the shop is suspended/closed.
+      -- The owner keeps read + billing access (to pay/reactivate);
+      -- can_write_shop/can_manage_shop block owner writes when inactive.
       select st.role::text
       from public.staff st
+      join public.shops s on s.id = st.shop_id and s.status = 'active'
       where st.shop_id = p_shop_id
         and st.profile_id = auth.uid()
         and st.is_active
       limit 1
     )
   end;
+$$;
+
+create or replace function public.shop_is_active(p_shop_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.shops s
+    where s.id = p_shop_id and s.status = 'active'
+  );
 $$;
 
 create or replace function public.can_read_shop(p_shop_id uuid)
@@ -455,7 +481,8 @@ security definer
 set search_path = public
 as $$
   select public.is_admin()
-      or public.shop_role(p_shop_id) in ('owner', 'manager', 'handler');
+      or (public.shop_is_active(p_shop_id)
+          and public.shop_role(p_shop_id) in ('owner', 'manager', 'handler'));
 $$;
 
 -- Manage = owner/manager (staff management, deletes). Billing stays owner-only.
@@ -467,7 +494,8 @@ security definer
 set search_path = public
 as $$
   select public.is_admin()
-      or public.shop_role(p_shop_id) in ('owner', 'manager');
+      or (public.shop_is_active(p_shop_id)
+          and public.shop_role(p_shop_id) in ('owner', 'manager'));
 $$;
 
 create or replace function public.is_shop_owner(p_shop_id uuid)
@@ -507,11 +535,25 @@ alter table public.notifications   enable row level security;
 alter table public.automation_log  enable row level security;
 
 -- Grants: RLS still decides row access. anon gets nothing at all.
-revoke all on all tables in schema public from anon;
-grant select, insert, update, delete on all tables in schema public to authenticated;
-grant all on all tables in schema public to service_role;
+-- Explicit base-table list ONLY: "all tables" would, on re-run, also grant
+-- insert/update/delete on the orders_safe/staff_safe/notifications_safe
+-- views (simple views are auto-updatable and run with owner rights, so
+-- view DML would bypass RLS and viewer masking).
+revoke all on public.profiles, public.shops, public.staff, public.products,
+  public.orders, public.order_items, public.plans, public.subscriptions,
+  public.payments_manual, public.notifications, public.automation_log
+  from anon;
+grant select, insert, update, delete on public.profiles, public.shops,
+  public.staff, public.products, public.orders, public.order_items,
+  public.plans, public.subscriptions, public.payments_manual,
+  public.notifications, public.automation_log to authenticated;
+grant all on public.profiles, public.shops, public.staff, public.products,
+  public.orders, public.order_items, public.plans, public.subscriptions,
+  public.payments_manual, public.notifications, public.automation_log
+  to service_role;
 revoke execute on function public.is_admin() from public, anon;
 revoke execute on function public.shop_role(uuid) from public, anon;
+revoke execute on function public.shop_is_active(uuid) from public, anon;
 revoke execute on function public.can_read_shop(uuid) from public, anon;
 revoke execute on function public.can_write_shop(uuid) from public, anon;
 revoke execute on function public.can_manage_shop(uuid) from public, anon;
@@ -519,6 +561,7 @@ revoke execute on function public.is_shop_owner(uuid) from public, anon;
 revoke execute on function public.profile_role_of(uuid) from public, anon;
 grant execute on function public.is_admin() to authenticated, service_role;
 grant execute on function public.shop_role(uuid) to authenticated, service_role;
+grant execute on function public.shop_is_active(uuid) to authenticated, service_role;
 grant execute on function public.can_read_shop(uuid) to authenticated, service_role;
 grant execute on function public.can_write_shop(uuid) to authenticated, service_role;
 grant execute on function public.can_manage_shop(uuid) to authenticated, service_role;
@@ -585,8 +628,9 @@ revoke select, insert, update, delete on public.staff from authenticated;
 grant select (id, shop_id, profile_id, full_name, role, is_active,
   invited_by, created_at, updated_at)
   on public.staff to authenticated;
-grant update (full_name, email, phone, role, is_active,
-  invite_token_hash, invite_expires_at)
+-- Invite hash/expiry are NOT updatable directly: only create_staff_invite
+-- sets them and claim_staff_invite clears them.
+grant update (full_name, email, phone, role, is_active)
   on public.staff to authenticated;
 grant delete on public.staff to authenticated;
 -- notifications: body/metadata can embed customer phone, so reads go
@@ -639,12 +683,17 @@ create policy shops_insert on public.shops
   for insert to authenticated
   with check (owner_id = auth.uid() or public.is_admin());
 
--- Only the owner (or admin) edits shop settings; staff cannot.
+-- Only the owner (or admin) edits shop settings; staff cannot. A
+-- suspended/closed shop's owner is read+billing only (shop_role keeps
+-- 'owner' for that), so writes additionally require an active shop;
+-- admin is exempt (e.g. reactivating the shop).
 drop policy if exists shops_update on public.shops;
 create policy shops_update on public.shops
   for update to authenticated
-  using (public.is_shop_owner(id))
-  with check (public.is_shop_owner(id));
+  using (public.is_shop_owner(id)
+         and (public.is_admin() or public.shop_is_active(id)))
+  with check (public.is_shop_owner(id)
+              and (public.is_admin() or public.shop_is_active(id)));
 
 -- Deleting a shop is admin-only (prevents accidental data loss by owners).
 drop policy if exists shops_delete on public.shops;
@@ -671,16 +720,22 @@ create policy staff_select on public.staff
 -- only through claim_staff_invite. Managers have no staff write access.
 drop policy if exists staff_insert on public.staff;
 
+-- Staff writes follow the same suspension rule as shops_update: the
+-- owner of a suspended/closed shop cannot update/delete staff rows;
+-- only an active shop's owner, or admin, can.
 drop policy if exists staff_update on public.staff;
 create policy staff_update on public.staff
   for update to authenticated
-  using (public.is_shop_owner(shop_id))
-  with check (public.is_shop_owner(shop_id));
+  using (public.is_shop_owner(shop_id)
+         and (public.is_admin() or public.shop_is_active(shop_id)))
+  with check (public.is_shop_owner(shop_id)
+              and (public.is_admin() or public.shop_is_active(shop_id)));
 
 drop policy if exists staff_delete on public.staff;
 create policy staff_delete on public.staff
   for delete to authenticated
-  using (public.is_shop_owner(shop_id));
+  using (public.is_shop_owner(shop_id)
+         and (public.is_admin() or public.shop_is_active(shop_id)));
 
 -- ---- products ---------------------------------------------------------------
 drop policy if exists products_select on public.products;
@@ -860,9 +915,9 @@ insert into public.plans
 values
   ('free',     'Free',        0,    null, null,  60,   15,   0,
    '{"manual_orders": true, "automation": false}'::jsonb, 1),
-  ('basic',    'Basic',       299,  1499, 2499,  null, null, null,
+  ('basic',    'Basic',       299,  1499, 2499,  null, null, 0,
    '{"automation": true}'::jsonb, 2),
-  ('premium',  'Premium',     699,  3499, 5999,  null, null, null,
+  ('premium',  'Premium',     699,  3499, 5999,  null, null, 5,
    '{"automation": true, "ai": true}'::jsonb, 3),
   ('business', 'Business',    1499, 7499, 12999, null, null, null,
    '{"automation": true, "ai": true, "everything": true}'::jsonb, 4)
@@ -895,13 +950,56 @@ alter table public.payments_manual
 -- Loud failure if legacy rows lack TrxID/sender: fix the data, re-run (M2).
 alter table public.payments_manual alter column sender_number set not null;
 alter table public.payments_manual alter column transaction_id set not null;
-drop index if exists public.payments_manual_txn_uniq;
--- Round-2: uniqueness is across methods, so drop any older
--- (method, normalized) index of this name before recreating.
-drop index if exists public.payments_manual_txn_norm_uniq;
-create unique index payments_manual_txn_norm_uniq
-  on public.payments_manual (transaction_id_normalized)
-  where transaction_id_normalized <> '';
+-- TrxID uniqueness index, re-run safe with NO unprotected window:
+-- never drop-then-recreate (a duplicate TrxID could slip in between,
+-- and every re-run would churn the index). If the correctly-defined
+-- index already exists this is a no-op. Only a legacy index of this
+-- name with a wrong definition (e.g. the older (method, normalized)
+-- shape) is swapped, and the replacement is built FIRST, then the old
+-- one dropped and the replacement renamed, all inside this one DO
+-- block (a single transaction, so no write can interleave). The older
+-- payments_manual_txn_uniq name is dropped only after the correct
+-- index is in place. If cross-method duplicates already exist, the
+-- CREATE fails loudly and the legacy index stays.
+do $$
+declare
+  v_def text;
+begin
+  select pg_get_indexdef(i.indexrelid) into v_def
+  from pg_index i
+  join pg_class c on c.oid = i.indexrelid
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relname = 'payments_manual_txn_norm_uniq';
+  if v_def is null then
+    create unique index payments_manual_txn_norm_uniq
+      on public.payments_manual (transaction_id_normalized)
+      where transaction_id_normalized <> ''
+        and status in ('submitted', 'verified');
+  elsif v_def not like 'CREATE UNIQUE INDEX%'
+     or v_def not like '%(transaction_id_normalized)%'
+     or v_def like '%method%'
+     or v_def not like '%<>%'
+     or v_def not like '%submitted%'
+     or v_def not like '%verified%' then
+    create unique index if not exists payments_manual_txn_norm_uniq_v2
+      on public.payments_manual (transaction_id_normalized)
+      where transaction_id_normalized <> ''
+        and status in ('submitted', 'verified');
+    drop index public.payments_manual_txn_norm_uniq;
+    alter index public.payments_manual_txn_norm_uniq_v2
+      rename to payments_manual_txn_norm_uniq;
+  end if;
+  drop index if exists public.payments_manual_txn_uniq;
+end $$;
+-- At most one pending (submitted) payment per shop: no queue flooding and
+-- no parallel TrxID guessing against one shop. Fails loudly if legacy
+-- duplicate submitted rows exist; reject the extras, then re-run.
+create unique index if not exists payments_one_submitted_per_shop
+  on public.payments_manual (shop_id)
+  where status = 'submitted';
+create unique index if not exists products_id_shop_uniq
+  on public.products (id, shop_id);
 create unique index if not exists orders_id_shop_uniq
   on public.orders (id, shop_id);
 create unique index if not exists staff_invite_token_uniq
@@ -952,6 +1050,14 @@ begin
       foreign key (order_id, shop_id) references public.orders (id, shop_id)
       on delete cascade;
   end if;
+  if exists (select 1 from pg_constraint where conname = 'order_items_product_id_fkey') then
+    alter table public.order_items drop constraint order_items_product_id_fkey;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'order_items_product_shop_fk') then
+    alter table public.order_items add constraint order_items_product_shop_fk
+      foreign key (product_id, shop_id) references public.products (id, shop_id)
+      on delete set null (product_id);
+  end if;
   if exists (select 1 from pg_constraint where conname = 'notifications_order_id_fkey') then
     alter table public.notifications drop constraint notifications_order_id_fkey;
   end if;
@@ -973,22 +1079,133 @@ end $$;
 -- ---- C2: subscription + plan-limit enforcement ------------------------------
 -- The shop's currently active plan, or null. Trialing/active and unexpired
 -- only: expired, suspended, past_due and cancelled all block writes.
+-- Append-only order-usage ledger: deleting an order must NOT refund the
+-- monthly plan allowance (Free 60/mo), so usage is counted from here, not
+-- from live orders. Rows survive order deletion (order_id has no FK);
+-- only deleting the whole shop cascades them away. Authenticated users
+-- get no access at all; the trigger (security definer) writes, the
+-- service role may read for support.
+-- Each row is one usage EVENT (its own id is the event id): there is
+-- deliberately NO unique (order_id, shop_id) key. Keying the ledger by
+-- order id let delete+reinsert of the same order UUID churn forever
+-- against one ledger row; now every insert (including a same-UUID
+-- reinsert) and every shop move into a shop appends a new event, and
+-- the limit check counts events.
+create table if not exists public.order_usage (
+  id         uuid primary key default gen_random_uuid(),
+  shop_id    uuid not null references public.shops (id) on delete cascade,
+  order_id   uuid not null,
+  created_at timestamptz not null default now()
+);
+-- Existing databases: drop the old order-keyed unique constraint/index
+-- (default Postgres name) so same-UUID reinserts can append new events.
+alter table public.order_usage
+  drop constraint if exists order_usage_order_id_shop_id_key;
+drop index if exists public.order_usage_order_id_shop_id_key;
+create index if not exists order_usage_shop_month_idx
+  on public.order_usage (shop_id, created_at desc);
+alter table public.order_usage enable row level security;
+revoke all on public.order_usage from public, anon, authenticated;
+grant all on public.order_usage to service_role;
+-- Backfill from orders that still exist (orders deleted before this
+-- migration cannot be recovered; they simply never counted). Guarded
+-- by NOT EXISTS instead of ON CONFLICT, so re-running this schema
+-- never duplicates an order that already has a usage event.
+insert into public.order_usage (shop_id, order_id, created_at)
+select o.shop_id, o.id, o.created_at from public.orders o
+where not exists (
+  select 1 from public.order_usage u
+  where u.order_id = o.id and u.shop_id = o.shop_id
+);
+
+create or replace function public.record_order_usage()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  -- An UPDATE that merely sets shop_id to its current value (webhook
+  -- upserts rewrite every column) is not a move and consumes nothing;
+  -- only a real shop change counts in the destination shop. Every
+  -- INSERT counts, including reinserting a previously deleted order
+  -- UUID: that is a new usage event, not the old one.
+  if tg_op = 'UPDATE' and new.shop_id is not distinct from old.shop_id then
+    return new;
+  end if;
+  insert into public.order_usage (shop_id, order_id)
+  values (new.shop_id, new.id);
+  return new;
+end;
+$$;
+drop trigger if exists orders_record_usage on public.orders;
+create trigger orders_record_usage
+  after insert or update of shop_id on public.orders
+  for each row execute function public.record_order_usage();
+revoke execute on function public.record_order_usage()
+  from public, anon, authenticated;
+
+-- The shop's currently effective plan, or null.
+--   * trialing: only while trial_ends_at is in the future (a trial with
+--     no end date is not a lifetime trial).
+--   * active paid plan: ends_at is required and must be in the future
+--     (no lifetime paid plan from a null ends_at); Free may have null.
+--   * expired-by-time (ends_at/trial_ends_at passed, or status='expired')
+--     falls back to Free limits. Suspended/cancelled/past_due do NOT
+--     fall back: they block writes until admin resolves them.
 create or replace function public.active_plan_of(p_shop_id uuid)
 returns public.plans
-language sql
+language plpgsql
 stable
 security definer
 set search_path = public
 as $$
-  select p.*
+declare
+  v_plan public.plans;
+begin
+  select p.* into v_plan
   from public.subscriptions s
   join public.plans p on p.id = s.plan_id
   where s.shop_id = p_shop_id
-    and s.status in ('trialing', 'active')
     and s.starts_at <= now()
-    and (s.ends_at is null or s.ends_at > now())
+    and (
+      (s.status = 'trialing'
+        and s.trial_ends_at is not null and s.trial_ends_at > now()
+        and (s.ends_at is null or s.ends_at > now()))
+      or
+      (s.status = 'active'
+        and (s.ends_at > now()
+             or (s.ends_at is null and p.code = 'free')))
+    )
   order by s.created_at desc
   limit 1;
+  if v_plan.id is not null then
+    return v_plan;
+  end if;
+  -- Expired fallback to Free (no Free subscription row is created here;
+  -- the backfill below only seeds shops that never had a subscription).
+  if exists (
+       select 1 from public.subscriptions s
+       where s.shop_id = p_shop_id
+         and (s.status = 'expired'
+              or (s.status = 'trialing'
+                  and (s.trial_ends_at is null or s.trial_ends_at <= now()
+                       or (s.ends_at is not null and s.ends_at <= now())))
+              or (s.status = 'active'
+                  and s.ends_at is not null and s.ends_at <= now()))
+     )
+     and not exists (
+       select 1 from public.subscriptions s
+       where s.shop_id = p_shop_id
+         and s.status in ('past_due', 'suspended', 'cancelled')
+         and s.starts_at <= now()
+         and (s.ends_at is null or s.ends_at > now())
+     ) then
+    select p.* into v_plan from public.plans p where p.code = 'free';
+    return v_plan;
+  end if;
+  return null;
+end;
 $$;
 
 create or replace function public.enforce_plan_limits()
@@ -1034,15 +1251,27 @@ begin
   if not v_check then
     return new;
   end if;
+  -- Serialize limit checks per shop+table so concurrent inserts cannot
+  -- both pass a count check (released at transaction end).
+  perform pg_advisory_xact_lock(
+    hashtextextended(new.shop_id::text || ':' || tg_table_name, 0));
+  if not public.shop_is_active(new.shop_id) then
+    raise exception 'shop is not active' using errcode = 'check_violation';
+  end if;
   v_plan := public.active_plan_of(new.shop_id);
   if v_plan.id is null then
     raise exception 'no active subscription for shop' using errcode = 'check_violation';
   end if;
   if tg_table_name = 'orders' and v_plan.max_orders_per_month is not null then
-    select count(*) into v_count from public.orders
+    -- Count usage EVENTS from the append-only ledger, not live orders:
+    -- deleting an order does not refund this month's allowance, and a
+    -- same-UUID reinsert (or a move back into this shop) is a new
+    -- event, so prior events for this order id are NOT excluded. The
+    -- current insert/move has no ledger row yet (record_order_usage
+    -- runs AFTER), so counting all prior events is exact.
+    select count(*) into v_count from public.order_usage
     where shop_id = new.shop_id
-      and created_at >= date_trunc('month', now())
-      and id is distinct from new.id;
+      and created_at >= date_trunc('month', now());
     if v_count >= v_plan.max_orders_per_month then
       raise exception 'plan order limit reached' using errcode = 'check_violation';
     end if;
@@ -1085,6 +1314,8 @@ security definer
 set search_path = public
 as $$
 begin
+  perform pg_advisory_xact_lock(
+    hashtextextended('shop-owner:' || new.owner_id::text, 0));
   if not public.is_admin()
      and exists (select 1 from public.shops where owner_id = new.owner_id) then
     raise exception 'one shop per owner' using errcode = 'check_violation';
@@ -1111,8 +1342,7 @@ begin
   where p.code = 'free'
     and not exists (
       select 1 from public.subscriptions s
-      where s.shop_id = new.id
-        and s.status in ('trialing', 'active', 'past_due'));
+      where s.shop_id = new.id);  -- only if no subscription ever
   return new;
 end;
 $$;
@@ -1120,7 +1350,9 @@ drop trigger if exists shops_free_subscription on public.shops;
 create trigger shops_free_subscription after insert on public.shops
   for each row execute function public.create_free_subscription();
 
--- Backfill: existing shops with no live subscription get Free.
+-- Backfill: existing shops that never had any subscription get Free.
+-- Shops whose subscription expired/cancelled are NOT resurrected here;
+-- active_plan_of falls back to Free limits for expired-by-time only.
 insert into public.subscriptions (shop_id, plan_id, status, ends_at)
 select sh.id, p.id, 'active', null
 from public.shops sh
@@ -1128,8 +1360,7 @@ cross join public.plans p
 where p.code = 'free'
   and not exists (
     select 1 from public.subscriptions s
-    where s.shop_id = sh.id
-      and s.status in ('trialing', 'active', 'past_due'));
+    where s.shop_id = sh.id);
 
 -- ---- C3: shop status/owner immutable unless admin ---------------------------
 create or replace function public.enforce_shop_immutable()
@@ -1275,7 +1506,9 @@ begin
   where st.invite_token_hash = encode(digest(p_token, 'sha256'), 'hex')
     and st.profile_id is null
     and st.is_active
-    and (st.invite_expires_at is null or st.invite_expires_at > now())
+    and st.invite_expires_at is not null
+    and st.invite_expires_at > now()
+    and public.shop_is_active(st.shop_id)
   returning st.shop_id into v_shop_id;
   if v_shop_id is null then
     raise exception 'invalid or expired invite' using errcode = 'check_violation';
@@ -1315,6 +1548,7 @@ from public.orders o
 where public.can_read_shop(o.shop_id);
 revoke all on public.orders_safe from public, anon;
 grant select on public.orders_safe to authenticated, service_role;
+revoke insert, update, delete on public.orders_safe from authenticated;
 
 create or replace view public.staff_safe
 with (security_barrier = true) as
@@ -1339,17 +1573,16 @@ where public.is_shop_owner(st.shop_id)
    or st.profile_id = auth.uid();
 revoke all on public.staff_safe from public, anon;
 grant select on public.staff_safe to authenticated, service_role;
+revoke insert, update, delete on public.staff_safe from authenticated;
 
 create or replace view public.notifications_safe
 with (security_barrier = true) as
 select
   n.id, n.shop_id, n.profile_id, n.order_id, n.channel, n.title,
-  case when public.shop_role(n.shop_id) = 'viewer'
-       then regexp_replace(coalesce(n.body, ''),
-              '[0-9][0-9\- ]{6,}[0-9]', '•••', 'g')
+  case when public.shop_role(n.shop_id) = 'viewer' then null
        else n.body end as body,
   n.status,
-  case when public.shop_role(n.shop_id) = 'viewer' then '{}'::jsonb
+  case when public.shop_role(n.shop_id) = 'viewer' then null
        else n.metadata end as metadata,
   n.sent_at, n.read_at, n.created_at
 from public.notifications n
@@ -1358,6 +1591,7 @@ where public.is_admin()
        and (n.profile_id is null or n.profile_id = auth.uid()));
 revoke all on public.notifications_safe from public, anon;
 grant select on public.notifications_safe to authenticated, service_role;
+revoke insert, update, delete on public.notifications_safe from authenticated;
 
 -- ---- Round-2: staff creation only via invite RPC (owner/admin) -------------
 -- The owner generates a long random token, sends the raw token to the
@@ -1384,6 +1618,9 @@ begin
   if not public.is_shop_owner(p_shop_id) then
     raise exception 'only the shop owner can invite staff'
       using errcode = 'check_violation';
+  end if;
+  if not public.is_admin() and not public.shop_is_active(p_shop_id) then
+    raise exception 'shop is not active' using errcode = 'check_violation';
   end if;
   if p_invite_token_hash is null
      or p_invite_token_hash !~ '^[0-9a-f]{64}$' then

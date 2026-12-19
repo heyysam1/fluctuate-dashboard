@@ -18,8 +18,16 @@
 //      (for manual tests / non-Woo senders).
 //
 // Replay guard (M1): date_modified_gmt is REQUIRED (missing = 400, never
-// treated as fresh), a future date beyond now+1day is rejected, and a
-// delivery older than the stored order's is acked and ignored.
+// treated as fresh), a future date beyond now+10min is rejected, and a
+// delivery older than the stored order's is acked and ignored. An
+// identical retry is acked only after verifying the stored line items
+// match the payload: if the first delivery stored the order but failed
+// replacing its items (500, so Woo retries), the identical retry falls
+// through and re-inserts the items instead of acking them away.
+// NOTE: two identical deliveries racing concurrently can still
+// both pass the existing-order check before either writes; closing that
+// needs a transactional ingest RPC in the DB (advisory lock + upsert in
+// one transaction), deferred until it can be tested against a live DB.
 // Notifications/Telegram fire only on insert or status change, never on
 // plain retries/updates. Per-shop secrets shorter than 32 chars are
 // refused (also a DB check constraint).
@@ -42,6 +50,7 @@ import {
   supabaseSelect,
   sendTelegram,
   escapeHtml,
+  readBodyCapped,
   UUID_RE,
 } from "./_lib.js";
 
@@ -86,17 +95,58 @@ function wooDate(v) {
   return ms;
 }
 
+// Key-order-independent JSON compare (stored raw_payload comes back from
+// jsonb with normalized key order, so plain stringify would mismatch).
+function canonical(v) {
+  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort()
+      .map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+
+// Stored order_items vs the payload's mapped items, order-insensitive.
+// unit_price comes back from PostgREST as a numeric string ("100.00"),
+// so compare numerically; sku null/undefined normalize together.
+function itemKey(it) {
+  return canonical({
+    name: it.name ?? null,
+    sku: it.sku ?? null,
+    quantity: Number(it.quantity),
+    // numeric(12,2) storage rounds to cents; compare at that precision
+    // so a 10.999 payload price does not mismatch its stored 11.00
+    // on every identical retry.
+    unit_price: Math.round(Number(it.unit_price) * 100) / 100,
+  });
+}
+function itemsMatch(stored, expected) {
+  if (!Array.isArray(stored) || stored.length !== expected.length) return false;
+  const a = stored.map(itemKey).sort();
+  const b = expected.map(itemKey).sort();
+  return a.every((k, i) => k === b[i]);
+}
+
 export async function onRequestPost({ request, env }) {
   if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
     console.error("woo-webhook: server not configured");
     return json({ ok: false, error: "server not configured" }, 500);
   }
 
-  // --- body cap (M6) ------------------------------------------------------
+  // No signature header at all: reject before reading the body or
+  // touching the DB. All pre-auth failures are a uniform 401 so the
+  // endpoint is not an oracle for shop existence or secret setup.
+  const wooSig = request.headers.get("x-wc-webhook-signature");
+  const sharedSecret = request.headers.get("x-fluctuate-webhook-secret");
+  if (!wooSig && !sharedSecret) {
+    return json({ ok: false, error: "unauthorized" }, 401);
+  }
+
+  // --- body cap (M6, streaming: never buffer past the cap) ----------------
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > MAX_BODY_BYTES) return json({ ok: false, error: "payload too large" }, 413);
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+  const rawBody = await readBodyCapped(request, MAX_BODY_BYTES);
+  if (rawBody === null) {
     return json({ ok: false, error: "payload too large" }, 413);
   }
 
@@ -104,10 +154,10 @@ export async function onRequestPost({ request, env }) {
   try {
     payload = JSON.parse(rawBody);
   } catch {
-    return json({ ok: false, error: "invalid payload" }, 400);
+    return json({ ok: false, error: "unauthorized" }, 401);
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return json({ ok: false, error: "invalid payload" }, 400);
+    return json({ ok: false, error: "unauthorized" }, 401);
   }
 
   // --- resolve shop, then verify against that shop's secret (C1) ---------
@@ -149,10 +199,8 @@ export async function onRequestPost({ request, env }) {
   }
   if (!candidates.length) {
     console.error("woo-webhook: no webhook secret configured for shop", shopId);
-    return json({ ok: false, error: "server not configured" }, 500);
+    return json({ ok: false, error: "unauthorized" }, 401);
   }
-  const wooSig = request.headers.get("x-wc-webhook-signature");
-  const sharedSecret = request.headers.get("x-fluctuate-webhook-secret");
   let authed = false;
   for (const secret of candidates) {
     if (
@@ -178,7 +226,7 @@ export async function onRequestPost({ request, env }) {
   let orderRow, items, modifiedMs;
   try {
     if (!Number.isInteger(payload.id) || payload.id <= 0) throw new Error("id");
-    if (typeof payload.status !== "string" || !STATUS_MAP[payload.status]) {
+    if (typeof payload.status !== "string" || !Object.hasOwn(STATUS_MAP, payload.status)) {
       throw new Error("status");
     }
     const billing = obj(payload.billing);
@@ -200,7 +248,7 @@ export async function onRequestPost({ request, env }) {
     // Replay safety: without date_modified_gmt freshness cannot be proven,
     // so the delivery is rejected instead of being treated as new.
     if (modifiedMs === null) throw new Error("date_modified_gmt required");
-    const futureLimit = Date.now() + 24 * 60 * 60 * 1000;
+    const futureLimit = Date.now() + 10 * 60 * 1000; // 10min clock-skew tolerance
     if (modifiedMs > futureLimit || (createdMs && createdMs > futureLimit)) {
       throw new Error("date in future");
     }
@@ -253,6 +301,7 @@ export async function onRequestPost({ request, env }) {
 
   // --- replay guard + notify decision (M1) --------------------------------
   let existing = null;
+  let repairNotify = false;
   try {
     const rows = await supabaseSelect(
       env,
@@ -281,8 +330,49 @@ export async function onRequestPost({ request, env }) {
     if (storedMs && modifiedMs < storedMs) {
       return json({ ok: true, stale: true, order_id: existing.id });
     }
+    // Equal modified timestamp + identical payload = a retry of the
+    // delivery already stored: ack without re-writing or re-notifying,
+    // BUT only once the stored line items actually match. The order row
+    // is upserted before its items are replaced, so a failure between
+    // the two leaves a stored order with missing/stale items; acking
+    // the retry here would lose those items permanently. On mismatch,
+    // fall through: the upsert is a no-op rewrite and items are
+    // replaced. Notification fires only if none exists yet.
+    // Equal timestamp with different content is a same-second update and
+    // is still processed.
+    if (storedMs && modifiedMs === storedMs && existing.raw_payload
+        && canonical(payload) === canonical(existing.raw_payload)) {
+      let storedItems;
+      try {
+        storedItems = await supabaseSelect(
+          env,
+          "order_items",
+          { order_id: existing.id },
+          "name,sku,quantity,unit_price"
+        );
+      } catch (err) {
+        // Cannot prove the items are synced: 500 so Woo retries again
+        // rather than acking a possibly item-less order.
+        console.error("woo-webhook: stored-items lookup failed:", err.message);
+        return json({ ok: false, error: "internal error" }, 500);
+      }
+      if (itemsMatch(storedItems, items)) {
+        return json({ ok: true, stale: true, order_id: existing.id });
+      }
+      console.error("woo-webhook: identical retry repairing line items for order", existing.id);
+      // The failed first delivery also never reached the notification
+      // step. If no notification exists for this order yet, this repair
+      // delivery sends it (once); if one exists, stay silent.
+      try {
+        const prior = await supabaseSelect(
+          env, "notifications", { order_id: existing.id }, "id");
+        repairNotify = !prior || prior.length === 0;
+      } catch (err) {
+        console.error("woo-webhook: notification lookup failed:", err.message);
+      }
+    }
   }
-  const shouldNotify = !existing || existing.status !== orderRow.status;
+  const shouldNotify = !existing || existing.status !== orderRow.status || repairNotify;
 
   let saved;
   try {
@@ -321,7 +411,7 @@ export async function onRequestPost({ request, env }) {
   if (!shouldNotify) return json({ ok: true, order_id: order.id, notified: false });
 
   // --- notification + automation log + Telegram (best effort) -------------
-  const topic = request.headers.get("x-wc-webhook-topic") || "order";
+  const topic = String(request.headers.get("x-wc-webhook-topic") || "order").slice(0, 100);
   const title = !existing
     ? `নতুন অর্ডার #${orderRow.order_number}`
     : `অর্ডার আপডেট #${orderRow.order_number}`;

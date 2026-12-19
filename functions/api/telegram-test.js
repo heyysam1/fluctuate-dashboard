@@ -10,10 +10,11 @@
 //
 // Env vars (names only): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ADMIN_TEST_SECRET
 
-import { json, safeEqual, sendTelegram, escapeHtml } from "./_lib.js";
+import { json, safeEqual, sendTelegram, escapeHtml, readBodyCapped } from "./_lib.js";
 
 export async function onRequestPost({ request, env }) {
-  if (!env.ADMIN_TEST_SECRET || !env.TELEGRAM_BOT_TOKEN) {
+  if (!env.ADMIN_TEST_SECRET || env.ADMIN_TEST_SECRET.length < 32
+      || !env.TELEGRAM_BOT_TOKEN) {
     return json({ ok: false, error: "server not configured" }, 500);
   }
   const given = request.headers.get("x-fluctuate-admin-secret");
@@ -27,8 +28,8 @@ export async function onRequestPost({ request, env }) {
   if (declared > MAX_BODY_BYTES) {
     return json({ ok: false, error: "payload too large" }, 413);
   }
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+  const rawBody = await readBodyCapped(request, MAX_BODY_BYTES);
+  if (rawBody === null) {
     return json({ ok: false, error: "payload too large" }, 413);
   }
   let body = {};
