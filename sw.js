@@ -14,17 +14,19 @@
 //     redirect target or another page) is stored as the offline shell.
 //     Storing it is best-effort: a cache.put failure never discards the
 //     fresh response.
-//   * Same-origin static GETs (allowlisted extensions only):
-//     stale-while-revalidate. The runtime cache (the revalidated copy)
-//     wins over the precached shell copy, and revalidation also refreshes
-//     the shell entry, so a shell asset is never pinned to its
-//     install-time version for the life of this worker.
+//   * Precached shell assets are served ONLY from the versioned shell
+//     cache (round-3): revalidating them individually mixed old/new
+//     file versions mid-deploy (version skew). A new deploy ships a
+//     new CACHE_VERSION and the whole shell swaps atomically on the
+//     user's accepted update.
+//   * Other same-origin static GETs (allowlisted extensions only):
+//     stale-while-revalidate into a bounded runtime cache.
 //   * NEVER cached: non-GET, /api/* (webhooks/functions), cross-origin
 //     requests (Supabase REST/Auth, Telegram), requests carrying an
 //     Authorization header, and responses marked no-store/private or
 //     setting cookies — live/private data always comes from network.
 
-const CACHE_VERSION = "v13";
+const CACHE_VERSION = "v21";
 const SHELL_CACHE = `fluctuate-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `fluctuate-runtime-${CACHE_VERSION}`;
 
@@ -38,7 +40,6 @@ const CRITICAL_SHELL = [
   "./css/tailwind.css",
   "./css/app.css",
   "./js/screens.js",
-  "./js/en-dict.js",
   "./js/app.js",
   "./js/data.js",
   "./js/i18n.js",
@@ -48,6 +49,7 @@ const CRITICAL_SHELL = [
 const OPTIONAL_SHELL = [
   "./",
   "./manifest.webmanifest",
+  "./js/en-dict.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./assets/img/fs-logo.png",
@@ -56,13 +58,49 @@ const OPTIONAL_SHELL = [
   "./assets/fonts/hind-siliguri-600.ttf",
   "./assets/fonts/hind-siliguri-700.ttf",
   "./assets/fonts/material-symbols.woff2",
+  "./assets/img/products/leather-wallet.jpg",
+  "./assets/img/products/runner-sneakers.jpg",
+  "./assets/img/products/silk-hijab.jpg",
+  "./assets/img/products/wireless-earbuds.jpg",
+  "./assets/img/stitch/32bf5973513e.jpg",
+  "./assets/img/products/minimal-watch.jpg",
+  "./assets/img/products/jamdani-saree.jpg",
+  "./assets/img/stitch/56bc1261f316.jpg",
 ];
+
+// Precache content-type guard: a misconfigured host returning
+// index.html (200, text/html) for a .js/.css URL must not poison the
+// shell cache with HTML where code is expected.
+const EXPECTED_TYPE = [
+  [/\.html$|^\.\/$/, /text\/html/],
+  [/\.css$/, /text\/css/],
+  [/\.js$/, /(?:text|application)\/javascript/],
+  [/\.webmanifest$/, /(?:application\/manifest\+json|application\/json)/],
+  [/\.png$/, /image\/png/],
+  [/\.jpe?g$/, /image\/jpe?g/],
+  [/\.ttf$/, /font\/(?:ttf|sfnt)|application\/(?:x-font-ttf|octet-stream)/],
+  [/\.woff2$/, /font\/woff2|application\/(?:font-woff2|octet-stream)/],
+];
+function typeOk(url, res) {
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (!ct) return false;
+  for (const [re, ok] of EXPECTED_TYPE) if (re.test(url)) return ok.test(ct);
+  return true;
+}
+async function precacheOne(cache, url) {
+  const res = await fetch(url, { cache: "reload" });
+  if (!res.ok || res.redirected || !typeOk(url, res)) {
+    throw new Error("precache rejected: " + url);
+  }
+  await cache.put(url, res);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE).then(async (cache) => {
-      await cache.addAll(CRITICAL_SHELL); // failure fails the install
-      await Promise.allSettled(OPTIONAL_SHELL.map((url) => cache.add(url)));
+      // Critical failure fails the install (no half-shell offline).
+      await Promise.all(CRITICAL_SHELL.map((url) => precacheOne(cache, url)));
+      await Promise.allSettled(OPTIONAL_SHELL.map((url) => precacheOne(cache, url)));
     })
     // Deliberately NO self.skipWaiting() here: safe update, see header.
   );
@@ -102,6 +140,14 @@ function cacheable(request, res) {
   return true;
 }
 
+const RUNTIME_MAX_ENTRIES = 80;
+async function trimRuntime(cache) {
+  const keys = await cache.keys();
+  for (let i = 0; i < keys.length - RUNTIME_MAX_ENTRIES; i++) {
+    await cache.delete(keys[i]); // oldest first (insertion order)
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -117,8 +163,24 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") {
     event.respondWith(
       (async () => {
+        const shellFallback = async () => {
+          const cache = await caches.open(SHELL_CACHE);
+          return (await cache.match("./index.html")) || Response.error();
+        };
         try {
-          const fresh = await fetch(request);
+          // Navigation timeout: a hung network must not hang the app
+          // open; fall back to the cached shell after 4s.
+          const fresh = await fetch(request, {
+            signal: AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined,
+          });
+          // A 5xx / non-HTML navigation response is an error page, not
+          // the app: serve the shell instead when we have one.
+          const ct = (fresh.headers.get("content-type") || "").toLowerCase();
+          if (!fresh.ok || (ct && !ct.includes("text/html"))) {
+            const shell = await shellFallback();
+            if (shell && shell.ok) return shell;
+            return fresh;
+          }
           // Only the root/index document becomes the offline shell, and
           // never a redirected or error response.
           const isShellDoc = url.pathname === scopePath
@@ -134,8 +196,7 @@ self.addEventListener("fetch", (event) => {
           }
           return fresh;
         } catch {
-          const cache = await caches.open(SHELL_CACHE);
-          return (await cache.match("./index.html")) || Response.error();
+          return shellFallback();
         }
       })()
     );
@@ -151,27 +212,20 @@ self.addEventListener("fetch", (event) => {
         caches.open(SHELL_CACHE),
         caches.open(RUNTIME_CACHE),
       ]);
-      // Runtime first: it holds the revalidated copy. Checking the
-      // precached shell first would pin shell assets to their
-      // install-time bytes forever, since revalidation only ever
-      // wrote to runtime. (A new worker version deletes both old
-      // caches, so runtime can never be older than the shell.)
-      const runtimeHit = await runtime.match(request);
-      const shellHit = runtimeHit ? null : await shell.match(request);
-      const cached = runtimeHit || shellHit;
+      // Shell assets: versioned shell cache only, no per-file
+      // revalidation (version-skew guard, see header). Updates arrive
+      // as a whole new worker + shell version.
+      const shellHit = await shell.match(request);
+      if (shellHit) return shellHit;
+      const cached = await runtime.match(request);
       const network = fetch(request)
         .then(async (res) => {
-          if (cacheable(request, res)) {
-            // Refresh runtime, and the shell entry too when this asset
-            // is part of the shell, so neither copy stays pinned.
-            // Best-effort: put failures never discard the response.
-            const puts = [runtime.put(request, res.clone())];
+          if (cacheable(request, res)
+              && typeOk(url.pathname, res)) {
             try {
-              if (shellHit || await shell.match(request)) {
-                puts.push(shell.put(request, res.clone()));
-              }
-            } catch { /* shell refresh is best-effort */ }
-            await Promise.allSettled(puts);
+              await runtime.put(request, res.clone());
+              await trimRuntime(runtime);
+            } catch { /* best-effort: never discard the response */ }
           }
           return res;
         })
